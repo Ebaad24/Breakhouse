@@ -5,11 +5,11 @@ import { Header } from "./Header";
 import { LogCard } from "./LogCard";
 import { SessionDetails } from "./SessionDetails";
 import { TableCard } from "./TableCard";
-import { sampleLogGroups } from "../data/logs";
 import { tables } from "../data/tables";
 import { useSessions } from "../hooks/useSessions";
 import type { NavigationItem, TableName } from "../types/home";
-import { useState } from "react";
+import type { SessionHistoryEntry } from "../types/session";
+import { useMemo, useState } from "react";
 
 function HomeView({ onSelectTable }: { onSelectTable: (table: TableName) => void }) {
   const { startSession } = useSessions();
@@ -28,8 +28,117 @@ function HomeView({ onSelectTable }: { onSelectTable: (table: TableName) => void
   );
 }
 
+function formatLogDate(date: Date) {
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(date);
+}
+
+function LogsDateSection({
+  dateLabel,
+  sessionCount,
+  isOpen,
+  onToggle,
+  children,
+}: {
+  dateLabel: string;
+  sessionCount: number;
+  isOpen: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-[1.5rem] border border-white/8 bg-white/[0.05] shadow-[0_18px_50px_rgba(0,0,0,0.28)] backdrop-blur-sm">
+      <button
+        type="button"
+        className="flex w-full items-center gap-3 px-5 py-2 text-left transition-colors duration-200 hover:bg-white/[0.02] sm:px-6 sm:py-2.5"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+      >
+        <span
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/8 bg-black/18 text-[0.7rem] leading-none text-[#e8d9a6] transition-transform duration-300 ${
+            isOpen ? "rotate-90" : "rotate-0"
+          }`}
+          aria-hidden="true"
+        >
+          ▶
+        </span>
+
+        <h3 className="flex flex-1 items-center self-center text-base font-semibold leading-none tracking-tight text-[#f8f4ea] sm:text-[1.05rem]">
+          {dateLabel}
+        </h3>
+
+        <span className="flex shrink-0 items-center self-center text-xs font-medium leading-none tracking-[0.18em] text-[#d4af37] uppercase sm:text-[0.78rem]">
+          {sessionCount} {sessionCount === 1 ? "Session" : "Sessions"}
+        </span>
+      </button>
+
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+        }`}
+      >
+        <div className="min-h-0 overflow-hidden px-5 pb-5 sm:px-6 sm:pb-6">
+          <div className="space-y-3 sm:space-y-4">{children}</div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function LogsView() {
-  const logGroups = sampleLogGroups;
+  const { sessionHistory } = useSessions();
+  const todayLogLabel = formatLogDate(new Date());
+
+  const logGroups = useMemo(() => {
+    const sectionMap = new Map<string, SessionHistoryEntry[]>();
+    const groupedSections: Array<{ dateLabel: string; entries: SessionHistoryEntry[] }> = [];
+
+    sessionHistory.forEach((session) => {
+      const dateLabel = formatLogDate(new Date(session.date));
+      let dateEntries = sectionMap.get(dateLabel);
+
+      if (!dateEntries) {
+        dateEntries = [];
+        sectionMap.set(dateLabel, dateEntries);
+        groupedSections.push({ dateLabel, entries: dateEntries });
+      }
+
+      dateEntries.push(session);
+    });
+
+    return groupedSections;
+  }, [sessionHistory]);
+
+  const [openDateLabels, setOpenDateLabels] = useState<Set<string>>(() => {
+    const initialOpenLabel = logGroups.find((group) => group.dateLabel === todayLogLabel)?.dateLabel ?? null;
+
+    return initialOpenLabel ? new Set([initialOpenLabel]) : new Set();
+  });
+  const [lastSeenHistoryLength, setLastSeenHistoryLength] = useState(sessionHistory.length);
+
+  const hasTodayGroup = logGroups.some((group) => group.dateLabel === todayLogLabel);
+  const shouldForceOpenToday = hasTodayGroup && sessionHistory.length > lastSeenHistoryLength;
+
+  const toggleDateSection = (dateLabel: string) => {
+    setOpenDateLabels((currentOpenLabels) => {
+      const nextOpenLabels = new Set(currentOpenLabels);
+
+      if (nextOpenLabels.has(dateLabel)) {
+        nextOpenLabels.delete(dateLabel);
+
+        if (dateLabel === todayLogLabel) {
+          setLastSeenHistoryLength(sessionHistory.length);
+        }
+      } else {
+        nextOpenLabels.add(dateLabel);
+      }
+
+      return nextOpenLabels;
+    });
+  };
 
   if (logGroups.length === 0) {
     return (
@@ -48,24 +157,26 @@ function LogsView() {
   }
 
   return (
-    <section className="space-y-4 sm:space-y-5">
-      <div className="pt-1 sm:pt-0">
-        <p className="text-sm uppercase tracking-[0.22em] text-[#d4af37]">Logs</p>
-      </div>
+    <section className="space-y-3 sm:space-y-4">
+      <header className="rounded-[1.6rem] border border-white/8 bg-white/[0.04] px-5 py-2.5 shadow-[0_14px_40px_rgba(0,0,0,0.2)] backdrop-blur-sm sm:px-6 sm:py-2.5">
+        <h1 className="text-[1.7rem] font-semibold tracking-tight text-[#f8f4ea] sm:text-[1.75rem]">
+          Logs
+        </h1>
+      </header>
 
-      <div className="space-y-4 sm:space-y-5">
+      <div className="space-y-3 sm:space-y-4">
         {logGroups.map((group) => (
-          <div key={group.dateLabel} className="space-y-3 sm:space-y-4">
-            <h3 className="px-1 text-sm font-semibold tracking-[0.18em] text-[#d4af37] uppercase sm:text-[0.85rem]">
-              {group.dateLabel}
-            </h3>
-
-            <div className="space-y-3 sm:space-y-4">
-              {group.entries.map((entry) => (
-                <LogCard key={entry.id} entry={entry} />
-              ))}
-            </div>
-          </div>
+          <LogsDateSection
+            key={group.dateLabel}
+            dateLabel={group.dateLabel}
+            sessionCount={group.entries.length}
+            isOpen={openDateLabels.has(group.dateLabel) || (group.dateLabel === todayLogLabel && shouldForceOpenToday)}
+            onToggle={() => toggleDateSection(group.dateLabel)}
+          >
+            {group.entries.map((entry) => (
+              <LogCard key={entry.sessionId} entry={entry} />
+            ))}
+          </LogsDateSection>
         ))}
       </div>
     </section>

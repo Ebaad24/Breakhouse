@@ -14,6 +14,7 @@ import {
   calculateElapsedSeconds,
   calculateExtrasTotal,
   calculateRunningCharge,
+  getExtraItemPrice,
   getTableRate,
 } from "../lib/session";
 import type { TableName } from "../types/home";
@@ -62,6 +63,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       return {
         ...currentSessions,
         [tableName]: {
+          sessionId: crypto.randomUUID(),
           tableName,
           startedAt: Date.now(),
           ratePerMinute: getTableRate(tableName),
@@ -141,15 +143,34 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     const endedAt = currentSession.endedAt ?? Date.now();
     const tableCharges = calculateRunningCharge(currentSession.startedAt, currentSession.ratePerMinute, endedAt);
     const extrasTotal = calculateExtrasTotal(currentSession.extras);
+    const extrasPurchased = Object.entries(currentSession.extras)
+      .filter(([, quantity]) => quantity > 0)
+      .map(([itemName, quantity]) => {
+        const extraName = itemName as ExtraItemName;
+        const price = getExtraItemPrice(extraName);
+
+        return {
+          name: extraName,
+          quantity,
+          price,
+          total: price * quantity,
+        };
+      });
 
     const frozenSnapshot: SessionHistoryEntry = {
+      sessionId: currentSession.sessionId,
       tableName: currentSession.tableName,
       startedAt: currentSession.startedAt,
       ratePerMinute: currentSession.ratePerMinute,
       endedAt,
+      date: endedAt,
+      status: "Closed",
+      durationSeconds: calculateElapsedSeconds(currentSession.startedAt, endedAt),
       extras: currentSession.extras,
       totalSeconds: calculateElapsedSeconds(currentSession.startedAt, endedAt),
+      gameBill: tableCharges,
       tableCharges,
+      extrasPurchased,
       extrasTotal,
       foodTotal: 0,
       grandTotal: tableCharges + extrasTotal,
@@ -175,14 +196,20 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
   }, [sessions]);
 
   const finalizeSession = useCallback((tableName: TableName, completedSession: SessionHistoryEntry) => {
+    setSessionHistory((currentHistory) => {
+      if (currentHistory.some((session) => session.sessionId === completedSession.sessionId)) {
+        return currentHistory;
+      }
+
+      return [completedSession, ...currentHistory];
+    });
+
     setSessions((currentSessions) => {
       const currentSession = currentSessions[tableName];
 
-      if (!currentSession) {
+      if (!currentSession || currentSession.sessionId !== completedSession.sessionId) {
         return currentSessions;
       }
-
-      setSessionHistory((currentHistory) => [completedSession, ...currentHistory]);
 
       return {
         ...currentSessions,

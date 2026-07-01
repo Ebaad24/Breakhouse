@@ -5,7 +5,15 @@ export type SessionStatus = "available" | "occupied";
 
 export type TableExtras = Partial<Record<ExtraItemName, number>>;
 
+export type CompletedExtraItem = {
+  name: ExtraItemName;
+  quantity: number;
+  price: number;
+  total: number;
+};
+
 export type TableSession = {
+  sessionId: string;
   tableName: TableName;
   startedAt: number;
   ratePerMinute: number;
@@ -15,8 +23,13 @@ export type TableSession = {
 
 export type CompletedSession = TableSession & {
   endedAt: number;
+  date: number;
+  status: "Closed";
+  durationSeconds: number;
   totalSeconds: number;
+  gameBill: number;
   tableCharges: number;
+  extrasPurchased: CompletedExtraItem[];
   extrasTotal: number;
   foodTotal: number;
   grandTotal: number;
