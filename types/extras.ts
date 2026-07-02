@@ -1,1 +1,8 @@
-export type ExtraItemName = "Coca Cola" | "Sprite" | "Frooti" | "Water Bottle";
+export type ExtraItemName = string;
+
+export type ExtraMenuItem = {
+	id: string;
+	name: ExtraItemName;
+	price: number;
+	isDeleted?: boolean;
+};

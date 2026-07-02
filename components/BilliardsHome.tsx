@@ -1,6 +1,7 @@
 "use client";
 
 import { BottomNav } from "./BottomNav";
+import { DashboardView } from "./DashboardView";
 import { Header } from "./Header";
 import { LogCard } from "./LogCard";
 import { SessionDetails } from "./SessionDetails";
@@ -50,10 +51,10 @@ function LogsDateSection({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-[1.5rem] border border-white/8 bg-white/[0.05] shadow-[0_18px_50px_rgba(0,0,0,0.28)] backdrop-blur-sm">
+    <section className="overflow-hidden rounded-[1.5rem] border border-white/8 bg-white/[0.05] shadow-[0_18px_50px_rgba(0,0,0,0.28)] backdrop-blur-sm">
       <button
         type="button"
-        className="flex w-full items-center gap-3 px-5 py-2 text-left transition-colors duration-200 hover:bg-white/[0.02] sm:px-6 sm:py-2.5"
+        className="flex h-[72px] w-full items-center gap-3 px-5 text-left transition-colors duration-200 hover:bg-white/[0.02] sm:h-[76px] sm:px-6"
         onClick={onToggle}
         aria-expanded={isOpen}
       >
@@ -85,6 +86,73 @@ function LogsDateSection({
         </div>
       </div>
     </section>
+  );
+}
+
+function DashboardPinModal({
+  open,
+  enteredPin,
+  errorMessage,
+  onClose,
+  onEnteredPinChange,
+  onContinue,
+}: {
+  open: boolean;
+  enteredPin: string;
+  errorMessage: string;
+  onClose: () => void;
+  onEnteredPinChange: (value: string) => void;
+  onContinue: () => void;
+}) {
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/72 px-4 pb-4 pt-4 backdrop-blur-sm sm:items-center sm:pb-6 sm:pt-6">
+      <div className="w-full max-w-md rounded-[1.75rem] border border-white/10 bg-[#08110d] shadow-[0_24px_80px_rgba(0,0,0,0.45)]">
+        <div className="border-b border-white/8 px-5 py-4 sm:px-6 sm:py-5">
+          <p className="text-xs font-medium tracking-[0.24em] text-[#d4af37] uppercase">Enter Dashboard PIN</p>
+        </div>
+
+        <div className="space-y-4 px-5 py-5 sm:px-6 sm:py-6">
+          <label className="block space-y-2">
+            <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">
+              4-digit PIN
+            </span>
+            <input
+              className="h-12 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 text-base tracking-[0.3em] text-[#f5f1e8] outline-none transition-colors placeholder:text-[#6d736a] focus:border-[#d4af37]/60"
+              inputMode="numeric"
+              maxLength={4}
+              value={enteredPin}
+              onChange={(event) => onEnteredPinChange(event.target.value)}
+              placeholder="••••"
+            />
+          </label>
+
+          {errorMessage ? (
+            <p className="text-sm font-medium text-[#d84b43]">{errorMessage}</p>
+          ) : null}
+
+          <div className="grid grid-cols-2 gap-3 pt-2">
+            <button
+              type="button"
+              className="inline-flex h-12 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-4 text-sm font-semibold text-[#f5f1e8] transition-all duration-200 active:scale-[0.985]"
+              onClick={onClose}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-12 items-center justify-center rounded-full bg-[#d4af37] px-4 text-sm font-semibold text-[#10110d] transition-all duration-200 active:scale-[0.985]"
+              onClick={onContinue}
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -183,22 +251,40 @@ function LogsView() {
   );
 }
 
-function DashboardView() {
-  return (
-    <section className="mt-4 rounded-[1.5rem] border border-white/8 bg-white/[0.05] px-5 py-8 shadow-[0_18px_50px_rgba(0,0,0,0.28)] backdrop-blur-sm sm:px-6">
-      <p className="text-sm uppercase tracking-[0.22em] text-[#d4af37]">Dashboard</p>
-      <h2 className="mt-3 text-2xl font-semibold text-[#f5f1e8]">Dashboard coming soon</h2>
-      <p className="mt-2 max-w-md text-sm leading-6 text-[#aeb4a5]">
-        The current session state stays live while you move through the app.
-      </p>
-    </section>
-  );
-}
-
 export default function BilliardsHome() {
+  const { dashboardPin } = useSessions();
   const [activeView, setActiveView] = useState<NavigationItem>("Home");
   const [selectedTable, setSelectedTable] = useState<TableName | null>(null);
+  const [showDashboardPinModal, setShowDashboardPinModal] = useState(false);
+  const [dashboardPinEntry, setDashboardPinEntry] = useState("");
+  const [dashboardPinError, setDashboardPinError] = useState("");
   const isLogsView = activeView === "Logs";
+
+  const requestDashboard = () => {
+    if (activeView === "Dashboard") {
+      return;
+    }
+
+    setDashboardPinEntry("");
+    setDashboardPinError("");
+    setShowDashboardPinModal(true);
+  };
+
+  const closeDashboardPinModal = () => {
+    setShowDashboardPinModal(false);
+    setDashboardPinEntry("");
+    setDashboardPinError("");
+  };
+
+  const handleDashboardPinContinue = () => {
+    if (dashboardPinEntry !== dashboardPin) {
+      setDashboardPinError("Incorrect PIN");
+      return;
+    }
+
+    closeDashboardPinModal();
+    setActiveView("Dashboard");
+  };
 
   return (
     <div className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(212,175,55,0.14),_transparent_28%),linear-gradient(180deg,_#08110d_0%,_#050807_100%)] text-[#f5f1e8]">
@@ -214,7 +300,26 @@ export default function BilliardsHome() {
         )}
       </main>
 
-      <BottomNav activeItem={activeView} onSelectItem={setActiveView} />
+      <BottomNav
+        activeItem={activeView}
+        onSelectItem={(item) => {
+          if (item === "Dashboard") {
+            requestDashboard();
+            return;
+          }
+
+          setActiveView(item);
+        }}
+      />
+
+      <DashboardPinModal
+        open={showDashboardPinModal}
+        enteredPin={dashboardPinEntry}
+        errorMessage={dashboardPinError}
+        onClose={closeDashboardPinModal}
+        onEnteredPinChange={setDashboardPinEntry}
+        onContinue={handleDashboardPinContinue}
+      />
 
       {selectedTable ? (
         <SessionDetails

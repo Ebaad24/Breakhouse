@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -14,22 +15,39 @@ import {
   calculateElapsedSeconds,
   calculateExtrasTotal,
   calculateRunningCharge,
-  getExtraItemPrice,
-  getTableRate,
+  buildExtraPriceMap,
 } from "../lib/session";
 import type { TableName } from "../types/home";
 import type { SessionHistoryEntry, TableSessionMap } from "../types/session";
-import type { ExtraItemName } from "../types/extras";
+import type { ExtraMenuItem } from "../types/extras";
+import { defaultExtraMenuItems } from "../data/extras";
+
+const defaultTableRates: Record<TableName, number> = {
+  "Pool 1": 3.5,
+  "Pool 2": 3.5,
+  "Snooker 1": 5,
+  "Snooker 2": 6,
+};
+
+const defaultDashboardPin = "2580";
 
 type SessionsContextValue = {
   sessions: TableSessionMap;
   sessionHistory: SessionHistoryEntry[];
+  tableRates: Record<TableName, number>;
+  extraMenuItems: ExtraMenuItem[];
+  dashboardPin: string;
   now: number;
   startSession: (tableName: TableName) => void;
-  addExtraItem: (tableName: TableName, itemName: ExtraItemName) => void;
-  decrementExtraItem: (tableName: TableName, itemName: ExtraItemName) => void;
+  addExtraItem: (tableName: TableName, itemId: string) => void;
+  decrementExtraItem: (tableName: TableName, itemId: string) => void;
   freezeSession: (tableName: TableName) => SessionHistoryEntry | null;
   finalizeSession: (tableName: TableName, completedSession: SessionHistoryEntry) => void;
+  updateTableRate: (tableName: TableName, ratePerMinute: number) => void;
+  addExtraMenuItem: (name: string, price: number) => void;
+  updateExtraMenuItem: (itemId: string, updates: { name: string; price: number }) => void;
+  deleteExtraMenuItem: (itemId: string) => void;
+  updateDashboardPin: (currentPin: string, newPin: string) => boolean;
 };
 
 const SessionsContext = createContext<SessionsContextValue | null>(null);
@@ -44,7 +62,12 @@ function createInitialSessions() {
 export function SessionsProvider({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<TableSessionMap>(createInitialSessions);
   const [sessionHistory, setSessionHistory] = useState<SessionHistoryEntry[]>([]);
+  const [tableRates, setTableRates] = useState<Record<TableName, number>>(defaultTableRates);
+  const [extraMenuItems, setExtraMenuItems] = useState<ExtraMenuItem[]>(defaultExtraMenuItems);
+  const [dashboardPin, setDashboardPin] = useState(defaultDashboardPin);
   const [now, setNow] = useState(() => Date.now());
+  const completedSessionIdsRef = useRef(new Set<string>());
+  const extraPriceMap = useMemo(() => buildExtraPriceMap(extraMenuItems), [extraMenuItems]);
 
   useEffect(() => {
     const timerId = window.setInterval(() => {
@@ -66,15 +89,69 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
           sessionId: crypto.randomUUID(),
           tableName,
           startedAt: Date.now(),
-          ratePerMinute: getTableRate(tableName),
+          ratePerMinute: tableRates[tableName],
           endedAt: null,
           extras: {},
         },
       };
     });
+  }, [tableRates]);
+
+  const updateTableRate = useCallback((tableName: TableName, ratePerMinute: number) => {
+    setTableRates((currentRates) => ({
+      ...currentRates,
+      [tableName]: ratePerMinute,
+    }));
   }, []);
 
-  const addExtraItem = useCallback((tableName: TableName, itemName: ExtraItemName) => {
+  const addExtraMenuItem = useCallback((name: string, price: number) => {
+    setExtraMenuItems((currentItems) => [
+      ...currentItems,
+      {
+        id: crypto.randomUUID(),
+        name,
+        price,
+      },
+    ]);
+  }, []);
+
+  const updateExtraMenuItem = useCallback((itemId: string, updates: { name: string; price: number }) => {
+    setExtraMenuItems((currentItems) =>
+      currentItems.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              name: updates.name,
+              price: updates.price,
+            }
+          : item,
+      ),
+    );
+  }, []);
+
+  const deleteExtraMenuItem = useCallback((itemId: string) => {
+    setExtraMenuItems((currentItems) =>
+      currentItems.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              isDeleted: true,
+            }
+          : item,
+      ),
+    );
+  }, []);
+
+  const updateDashboardPin = useCallback((currentPin: string, newPin: string) => {
+    if (currentPin !== dashboardPin) {
+      return false;
+    }
+
+    setDashboardPin(newPin);
+    return true;
+  }, [dashboardPin]);
+
+  const addExtraItem = useCallback((tableName: TableName, itemId: string) => {
     setSessions((currentSessions) => {
       const currentSession = currentSessions[tableName];
 
@@ -82,7 +159,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
         return currentSessions;
       }
 
-      const currentQuantity = currentSession.extras[itemName] ?? 0;
+      const currentQuantity = currentSession.extras[itemId] ?? 0;
 
       return {
         ...currentSessions,
@@ -90,14 +167,14 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
           ...currentSession,
           extras: {
             ...currentSession.extras,
-            [itemName]: currentQuantity + 1,
+            [itemId]: currentQuantity + 1,
           },
         },
       };
     });
   }, []);
 
-  const decrementExtraItem = useCallback((tableName: TableName, itemName: ExtraItemName) => {
+  const decrementExtraItem = useCallback((tableName: TableName, itemId: string) => {
     setSessions((currentSessions) => {
       const currentSession = currentSessions[tableName];
 
@@ -105,11 +182,11 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
         return currentSessions;
       }
 
-      const currentQuantity = currentSession.extras[itemName] ?? 0;
+      const currentQuantity = currentSession.extras[itemId] ?? 0;
 
       if (currentQuantity <= 1) {
         const nextExtras = { ...currentSession.extras };
-        delete nextExtras[itemName];
+        delete nextExtras[itemId];
 
         return {
           ...currentSessions,
@@ -126,7 +203,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
           ...currentSession,
           extras: {
             ...currentSession.extras,
-            [itemName]: currentQuantity - 1,
+            [itemId]: currentQuantity - 1,
           },
         },
       };
@@ -142,12 +219,13 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
 
     const endedAt = currentSession.endedAt ?? Date.now();
     const tableCharges = calculateRunningCharge(currentSession.startedAt, currentSession.ratePerMinute, endedAt);
-    const extrasTotal = calculateExtrasTotal(currentSession.extras);
+    const extrasTotal = calculateExtrasTotal(currentSession.extras, extraPriceMap);
     const extrasPurchased = Object.entries(currentSession.extras)
-      .filter(([, quantity]) => quantity > 0)
-      .map(([itemName, quantity]) => {
-        const extraName = itemName as ExtraItemName;
-        const price = getExtraItemPrice(extraName);
+      .filter((entry): entry is [string, number] => typeof entry[1] === "number" && entry[1] > 0)
+      .map(([itemId, quantity]) => {
+        const extraMenuItem = extraMenuItems.find((item) => item.id === itemId);
+        const extraName = extraMenuItem?.name ?? itemId;
+        const price = extraMenuItem?.price ?? extraPriceMap[itemId] ?? 0;
 
         return {
           name: extraName,
@@ -193,9 +271,15 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     });
 
     return frozenSnapshot;
-  }, [sessions]);
+  }, [extraMenuItems, extraPriceMap, sessions]);
 
   const finalizeSession = useCallback((tableName: TableName, completedSession: SessionHistoryEntry) => {
+    if (completedSessionIdsRef.current.has(completedSession.sessionId)) {
+      return;
+    }
+
+    completedSessionIdsRef.current.add(completedSession.sessionId);
+
     setSessionHistory((currentHistory) => {
       if (currentHistory.some((session) => session.sessionId === completedSession.sessionId)) {
         return currentHistory;
@@ -222,14 +306,39 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     () => ({
       sessions,
       sessionHistory,
+      tableRates,
+      extraMenuItems,
+      dashboardPin,
       now,
       startSession,
       addExtraItem,
       decrementExtraItem,
       freezeSession,
       finalizeSession,
+      updateTableRate,
+      addExtraMenuItem,
+      updateExtraMenuItem,
+      deleteExtraMenuItem,
+      updateDashboardPin,
     }),
-    [addExtraItem, decrementExtraItem, finalizeSession, freezeSession, now, sessionHistory, sessions, startSession],
+    [
+      addExtraItem,
+      addExtraMenuItem,
+      decrementExtraItem,
+      extraMenuItems,
+      finalizeSession,
+      freezeSession,
+      dashboardPin,
+      now,
+      sessionHistory,
+      sessions,
+      startSession,
+      tableRates,
+      deleteExtraMenuItem,
+      updateExtraMenuItem,
+      updateDashboardPin,
+      updateTableRate,
+    ],
   );
 
   return <SessionsContext.Provider value={value}>{children}</SessionsContext.Provider>;

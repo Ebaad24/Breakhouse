@@ -1,14 +1,14 @@
 "use client";
 
-import { useState } from "react";
-import { extraMenuItems } from "../data/extras";
+import { useMemo, useState } from "react";
 import { useSessions, useSessionMetrics } from "../hooks/useSessions";
 import {
   calculateExtrasTotal,
   formatCurrency,
   formatDuration,
+  buildExtraPriceMap,
 } from "../lib/session";
-import type { ExtraItemName } from "../types/extras";
+import type { ExtraMenuItem } from "../types/extras";
 import type { TableName } from "../types/home";
 import type { SessionHistoryEntry } from "../types/session";
 import { StatusBadge } from "./StatusBadge";
@@ -49,8 +49,10 @@ function BillRow({
 function ExtraPickerSheet({
   onPick,
   onClose,
+  menuItems,
 }: {
-  onPick: (itemName: ExtraItemName) => void;
+  menuItems: ExtraMenuItem[];
+  onPick: (itemId: string) => void;
   onClose: () => void;
 }) {
   return (
@@ -65,14 +67,14 @@ function ExtraPickerSheet({
         role="presentation"
       >
         <div className="mx-auto grid w-full max-w-2xl gap-3">
-          {extraMenuItems.map((itemName) => (
+          {menuItems.map((item) => (
             <button
-              key={itemName}
+              key={item.id}
               type="button"
               className="flex h-12 w-full items-center justify-start rounded-2xl border border-white/8 bg-white/[0.04] px-5 text-base font-medium text-[#f5f1e8] transition-all duration-200 active:scale-[0.985] sm:h-14"
-              onClick={() => onPick(itemName)}
+              onClick={() => onPick(item.id)}
             >
-              {itemName}
+              {item.name}
             </button>
           ))}
         </div>
@@ -91,12 +93,14 @@ export function SessionDetails({ tableName, onClose, onDone }: SessionDetailsPro
     freezeSession,
     addExtraItem,
     decrementExtraItem,
+    extraMenuItems,
   } = useSessions();
   const sessionMetrics = useSessionMetrics(tableName);
+  const extraPriceMap = useMemo(() => buildExtraPriceMap(extraMenuItems), [extraMenuItems]);
 
   const currentSession = sessionMetrics?.session;
   const gameBill = sessionMetrics?.runningCharge ?? 0;
-  const extrasBill = currentSession ? calculateExtrasTotal(currentSession.extras) : 0;
+  const extrasBill = currentSession ? calculateExtrasTotal(currentSession.extras, extraPriceMap) : 0;
   const totalBill = gameBill + extrasBill;
 
   const handleEndSession = () => {
@@ -125,8 +129,22 @@ export function SessionDetails({ tableName, onClose, onDone }: SessionDetailsPro
   };
 
   const extrasEntries = currentSession
-    ? extraMenuItems.filter((itemName) => (currentSession.extras[itemName] ?? 0) > 0)
+    ? Object.entries(currentSession.extras)
+        .map(([itemId, quantity]) => {
+          const item = extraMenuItems.find((menuItem) => menuItem.id === itemId);
+
+          if (!item || typeof quantity !== "number" || quantity <= 0) {
+            return null;
+          }
+
+          return {
+            item,
+            quantity,
+          };
+        })
+        .filter((entry): entry is { item: ExtraMenuItem; quantity: number } => entry !== null)
     : [];
+  const activeExtraMenuItems = extraMenuItems.filter((item) => !item.isDeleted);
 
   if (showCompletionSheet) {
     if (!completionSession) {
@@ -218,22 +236,20 @@ export function SessionDetails({ tableName, onClose, onDone }: SessionDetailsPro
 
             {extrasSectionHasItems ? (
               <div className="mt-3 space-y-2.5 sm:mt-4 sm:space-y-3">
-                {extrasEntries.map((itemName) => {
-                  const quantity = currentSession.extras[itemName] ?? 0;
-
+                {extrasEntries.map(({ item, quantity }) => {
                   return (
                     <div
-                      key={itemName}
+                      key={item.id}
                       className="flex items-center justify-between gap-4 rounded-2xl border border-white/8 bg-black/18 px-4 py-2.5 sm:py-3"
                     >
-                      <span className="text-sm font-medium text-[#f5f1e8]">{itemName}</span>
+                      <span className="text-sm font-medium text-[#f5f1e8]">{item.name}</span>
 
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-lg font-semibold text-[#f5f1e8] transition-all duration-200 active:scale-[0.96] sm:h-11 sm:w-11 sm:text-xl"
-                          onClick={() => decrementExtraItem(tableName, itemName)}
-                          aria-label={`Decrease ${itemName}`}
+                          onClick={() => decrementExtraItem(tableName, item.id)}
+                          aria-label={`Decrease ${item.name}`}
                         >
                           −
                         </button>
@@ -245,8 +261,8 @@ export function SessionDetails({ tableName, onClose, onDone }: SessionDetailsPro
                         <button
                           type="button"
                           className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#d4af37]/65 bg-[#d4af37]/10 text-lg font-semibold text-[#e8d9a6] transition-all duration-200 active:scale-[0.96] sm:h-11 sm:w-11 sm:text-xl"
-                          onClick={() => addExtraItem(tableName, itemName)}
-                          aria-label={`Increase ${itemName}`}
+                          onClick={() => addExtraItem(tableName, item.id)}
+                          aria-label={`Increase ${item.name}`}
                         >
                           +
                         </button>
@@ -313,6 +329,7 @@ export function SessionDetails({ tableName, onClose, onDone }: SessionDetailsPro
 
         {showAddItemSheet ? (
           <ExtraPickerSheet
+            menuItems={activeExtraMenuItems}
             onPick={(itemName) => {
               addExtraItem(tableName, itemName);
               setShowAddItemSheet(false);

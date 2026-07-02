@@ -1,7 +1,6 @@
 import type { TableName } from "../types/home";
 import type { TableExtras } from "../types/session";
-import { extraItemPrices } from "../data/extras";
-import type { ExtraItemName } from "../types/extras";
+import type { ExtraMenuItem } from "../types/extras";
 
 const tableRates: Record<TableName, number> = {
   "Pool 1": 3.5,
@@ -41,16 +40,23 @@ export function calculateTableCharge(startedAt: number, ratePerMinute: number, n
   return calculateRunningCharge(startedAt, ratePerMinute, now);
 }
 
-export function getExtraItemPrice(itemName: ExtraItemName) {
-  return extraItemPrices[itemName];
+export function buildExtraPriceMap(extraMenuItems: ExtraMenuItem[]) {
+  return extraMenuItems.reduce<Record<string, number>>((priceMap, item) => {
+    priceMap[item.id] = item.price;
+    return priceMap;
+  }, {});
 }
 
-export function calculateExtrasTotal(extras: TableExtras) {
+export function getExtraItemPrice(itemId: string, extraPrices: Record<string, number>) {
+  return extraPrices[itemId] ?? 0;
+}
+
+export function calculateExtrasTotal(extras: TableExtras, extraPrices: Record<string, number>) {
   return Object.entries(extras).reduce((total, [itemName, quantity]) => {
     if (!quantity) {
       return total;
     }
 
-    return total + getExtraItemPrice(itemName as ExtraItemName) * quantity;
+    return total + getExtraItemPrice(itemName, extraPrices) * quantity;
   }, 0);
 }

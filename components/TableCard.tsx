@@ -1,8 +1,9 @@
 "use client";
 
+import { useMemo } from "react";
+import { useSessions, useSessionMetrics } from "../hooks/useSessions";
+import { calculateExtrasTotal, formatCurrency, formatDuration, buildExtraPriceMap } from "../lib/session";
 import type { TableName } from "../types/home";
-import { formatCurrency, formatDuration } from "../lib/session";
-import { useSessionMetrics } from "../hooks/useSessions";
 import { StatusBadge } from "./StatusBadge";
 
 type TableCardProps = {
@@ -12,11 +13,15 @@ type TableCardProps = {
 };
 
 export function TableCard({ name, onStartSession, onOpenDetails }: TableCardProps) {
+  const { extraMenuItems } = useSessions();
   const sessionMetrics = useSessionMetrics(name);
+  const extraPriceMap = useMemo(() => buildExtraPriceMap(extraMenuItems), [extraMenuItems]);
   const occupied = Boolean(sessionMetrics);
 
   if (occupied && sessionMetrics) {
-    const { elapsedSeconds, runningCharge } = sessionMetrics;
+    const { elapsedSeconds, runningCharge, session } = sessionMetrics;
+    const extrasBill = calculateExtrasTotal(session.extras, extraPriceMap);
+    const runningBill = runningCharge + extrasBill;
 
     return (
       <button
@@ -48,10 +53,10 @@ export function TableCard({ name, onStartSession, onOpenDetails }: TableCardProp
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">
-              Running bill
+              Bill
             </span>
             <span className="text-lg font-semibold tracking-tight text-[#e8d9a6]">
-              {formatCurrency(runningCharge)}
+              {formatCurrency(runningBill)}
             </span>
           </div>
         </div>
