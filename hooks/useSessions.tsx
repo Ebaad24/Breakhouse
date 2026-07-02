@@ -14,6 +14,7 @@ import { tables } from "../data/tables";
 import {
   calculateElapsedSeconds,
   calculateExtrasTotal,
+  calculatePauseDurationSeconds,
   calculateRunningCharge,
   buildExtraPriceMap,
 } from "../lib/session";
@@ -41,8 +42,13 @@ type SessionsContextValue = {
   startSession: (tableName: TableName) => void;
   addExtraItem: (tableName: TableName, itemId: string) => void;
   decrementExtraItem: (tableName: TableName, itemId: string) => void;
+  updateSessionNotes: (tableName: TableName, notes: string) => void;
+  pauseSession: (tableName: TableName) => void;
+  resumeSession: (tableName: TableName) => void;
   freezeSession: (tableName: TableName) => SessionHistoryEntry | null;
   finalizeSession: (tableName: TableName, completedSession: SessionHistoryEntry) => void;
+  updateCompletedSession: (completedSession: SessionHistoryEntry) => void;
+  deleteCompletedSession: (sessionId: string) => void;
   updateTableRate: (tableName: TableName, ratePerMinute: number) => void;
   addExtraMenuItem: (name: string, price: number) => void;
   updateExtraMenuItem: (itemId: string, updates: { name: string; price: number }) => void;
@@ -92,6 +98,9 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
           ratePerMinute: tableRates[tableName],
           endedAt: null,
           extras: {},
+          notes: "",
+          pausedAt: null,
+          pauseHistory: [],
         },
       };
     });
@@ -210,6 +219,71 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const updateSessionNotes = useCallback((tableName: TableName, notes: string) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null) {
+        return currentSessions;
+      }
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          notes,
+        },
+      };
+    });
+  }, []);
+
+  const pauseSession = useCallback((tableName: TableName) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+      const pausedAt = currentSession?.pausedAt ?? null;
+
+      if (!currentSession || currentSession.endedAt !== null || pausedAt !== null) {
+        return currentSessions;
+      }
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          pausedAt: Date.now(),
+        },
+      };
+    });
+  }, []);
+
+  const resumeSession = useCallback((tableName: TableName) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+      const pausedAt = currentSession?.pausedAt ?? null;
+      const pauseHistory = currentSession?.pauseHistory ?? [];
+
+      if (!currentSession || currentSession.endedAt !== null || pausedAt === null) {
+        return currentSessions;
+      }
+
+      const resumedAt = Date.now();
+      const pauseEntry = {
+        pausedAt,
+        resumedAt,
+        durationSeconds: calculatePauseDurationSeconds(pausedAt, resumedAt),
+      };
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          pausedAt: null,
+          pauseHistory: [...pauseHistory, pauseEntry],
+        },
+      };
+    });
+  }, []);
+
   const freezeSession = useCallback((tableName: TableName) => {
     const currentSession = sessions[tableName];
 
@@ -218,8 +292,27 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     }
 
     const endedAt = currentSession.endedAt ?? Date.now();
-    const tableCharges = calculateRunningCharge(currentSession.startedAt, currentSession.ratePerMinute, endedAt);
+    const currentPauseHistory = currentSession.pauseHistory ?? [];
+    const currentPausedAt = currentSession.pausedAt ?? null;
+    const pauseHistory =
+      currentPausedAt === null
+        ? currentPauseHistory
+        : [
+            ...currentPauseHistory,
+            {
+              pausedAt: currentPausedAt,
+              resumedAt: endedAt,
+              durationSeconds: calculatePauseDurationSeconds(currentPausedAt, endedAt),
+            },
+          ];
+    const tableCharges = calculateRunningCharge(
+      currentSession.startedAt,
+      currentSession.ratePerMinute,
+      endedAt,
+      pauseHistory,
+    );
     const extrasTotal = calculateExtrasTotal(currentSession.extras, extraPriceMap);
+    const subtotal = tableCharges + extrasTotal;
     const extrasPurchased = Object.entries(currentSession.extras)
       .filter((entry): entry is [string, number] => typeof entry[1] === "number" && entry[1] > 0)
       .map(([itemId, quantity]) => {
@@ -243,15 +336,22 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       endedAt,
       date: endedAt,
       status: "Closed",
-      durationSeconds: calculateElapsedSeconds(currentSession.startedAt, endedAt),
+      durationSeconds: calculateElapsedSeconds(currentSession.startedAt, endedAt, pauseHistory),
       extras: currentSession.extras,
-      totalSeconds: calculateElapsedSeconds(currentSession.startedAt, endedAt),
+      notes: currentSession.notes,
+      pausedAt: null,
+      pauseHistory,
+      totalSeconds: calculateElapsedSeconds(currentSession.startedAt, endedAt, pauseHistory),
       gameBill: tableCharges,
       tableCharges,
       extrasPurchased,
       extrasTotal,
       foodTotal: 0,
-      grandTotal: tableCharges + extrasTotal,
+      subtotal,
+      discount: 0,
+      payableTotal: subtotal,
+      grandTotal: subtotal,
+      paymentStatus: "Paid",
     };
 
     setSessions((currentSessions) => {
@@ -302,6 +402,19 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const updateCompletedSession = useCallback((completedSession: SessionHistoryEntry) => {
+    setSessionHistory((currentHistory) =>
+      currentHistory.map((session) =>
+        session.sessionId === completedSession.sessionId ? completedSession : session,
+      ),
+    );
+  }, []);
+
+  const deleteCompletedSession = useCallback((sessionId: string) => {
+    completedSessionIdsRef.current.delete(sessionId);
+    setSessionHistory((currentHistory) => currentHistory.filter((session) => session.sessionId !== sessionId));
+  }, []);
+
   const value = useMemo(
     () => ({
       sessions,
@@ -313,8 +426,13 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       startSession,
       addExtraItem,
       decrementExtraItem,
+      updateSessionNotes,
+      pauseSession,
+      resumeSession,
       freezeSession,
       finalizeSession,
+      updateCompletedSession,
+      deleteCompletedSession,
       updateTableRate,
       addExtraMenuItem,
       updateExtraMenuItem,
@@ -330,13 +448,18 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       freezeSession,
       dashboardPin,
       now,
+      pauseSession,
+      resumeSession,
       sessionHistory,
       sessions,
       startSession,
       tableRates,
       deleteExtraMenuItem,
+      deleteCompletedSession,
       updateExtraMenuItem,
+      updateCompletedSession,
       updateDashboardPin,
+      updateSessionNotes,
       updateTableRate,
     ],
   );
@@ -363,11 +486,24 @@ export function useSessionMetrics(tableName: TableName) {
   }
 
   const referenceNow = session.endedAt ?? now;
-  const elapsedSeconds = calculateElapsedSeconds(session.startedAt, referenceNow);
+  const pauseHistory = session.pauseHistory ?? [];
+  const pausedAt = session.pausedAt ?? null;
+  const elapsedSeconds = calculateElapsedSeconds(
+    session.startedAt,
+    referenceNow,
+    pauseHistory,
+    pausedAt,
+  );
 
   return {
     elapsedSeconds,
-    runningCharge: calculateRunningCharge(session.startedAt, session.ratePerMinute, referenceNow),
+    runningCharge: calculateRunningCharge(
+      session.startedAt,
+      session.ratePerMinute,
+      referenceNow,
+      pauseHistory,
+      pausedAt,
+    ),
     session,
   };
 }

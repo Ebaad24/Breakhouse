@@ -2,6 +2,7 @@ import type { TableName } from "./home";
 import type { ExtraItemName } from "./extras";
 
 export type SessionStatus = "available" | "occupied";
+export type PaymentStatus = "Paid" | "Pending";
 
 export type TableExtras = Partial<Record<ExtraItemName, number>>;
 
@@ -12,6 +13,12 @@ export type CompletedExtraItem = {
   total: number;
 };
 
+export type PauseHistoryEntry = {
+  pausedAt: number;
+  resumedAt: number;
+  durationSeconds: number;
+};
+
 export type TableSession = {
   sessionId: string;
   tableName: TableName;
@@ -19,6 +26,9 @@ export type TableSession = {
   ratePerMinute: number;
   endedAt: number | null;
   extras: TableExtras;
+  notes: string;
+  pausedAt: number | null;
+  pauseHistory: PauseHistoryEntry[];
 };
 
 export type CompletedSession = TableSession & {
@@ -32,7 +42,11 @@ export type CompletedSession = TableSession & {
   extrasPurchased: CompletedExtraItem[];
   extrasTotal: number;
   foodTotal: number;
+  subtotal: number;
+  discount: number;
+  payableTotal: number;
   grandTotal: number;
+  paymentStatus: PaymentStatus;
 };
 
 export type TableSessionMap = Record<TableName, TableSession | null>;

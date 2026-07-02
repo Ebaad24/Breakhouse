@@ -8,8 +8,19 @@ import { SessionDetails } from "./SessionDetails";
 import { TableCard } from "./TableCard";
 import { tables } from "../data/tables";
 import { useSessions } from "../hooks/useSessions";
+import {
+  calculateElapsedSeconds,
+  calculateRunningCharge,
+  formatCurrency,
+  formatDuration,
+} from "../lib/session";
 import type { NavigationItem, TableName } from "../types/home";
-import type { SessionHistoryEntry } from "../types/session";
+import type {
+  CompletedExtraItem,
+  PaymentStatus,
+  SessionHistoryEntry,
+  TableExtras,
+} from "../types/session";
 import { useMemo, useState } from "react";
 
 function HomeView({ onSelectTable }: { onSelectTable: (table: TableName) => void }) {
@@ -35,6 +46,92 @@ function formatLogDate(date: Date) {
     month: "long",
     year: "numeric",
   }).format(date);
+}
+
+type LogPaymentFilter = "All" | PaymentStatus;
+
+const logPaymentFilters: LogPaymentFilter[] = ["All", "Paid", "Pending"];
+const paymentStatusOptions: PaymentStatus[] = ["Paid", "Pending"];
+
+function getSessionPaymentStatus(entry: SessionHistoryEntry): PaymentStatus {
+  return entry.paymentStatus ?? "Paid";
+}
+
+type EditableExtra = {
+  key: string;
+  name: string;
+  price: number;
+  quantity: string;
+};
+
+function formatDateTimeInput(timestamp: number) {
+  const date = new Date(timestamp);
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+
+  return localDate.toISOString().slice(0, 16);
+}
+
+function parseDateTimeInput(value: string) {
+  const timestamp = new Date(value).getTime();
+
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function getEditableExtras(entry: SessionHistoryEntry): EditableExtra[] {
+  const extraKeys = Object.keys(entry.extras);
+
+  return entry.extrasPurchased.map((extra, index) => ({
+    key: extraKeys.find((key) => key === extra.name) ?? extraKeys[index] ?? extra.name,
+    name: extra.name,
+    price: extra.price,
+    quantity: String(extra.quantity),
+  }));
+}
+
+function buildEditedExtras(editableExtras: EditableExtra[]) {
+  const extrasPurchased = editableExtras.reduce<CompletedExtraItem[]>((items, extra) => {
+    const quantity = Number(extra.quantity);
+
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      return items;
+    }
+
+    items.push({
+      name: extra.name,
+      quantity,
+      price: extra.price,
+      total: extra.price * quantity,
+    });
+
+    return items;
+  }, []);
+  const extras = editableExtras.reduce<TableExtras>((nextExtras, extra) => {
+    const quantity = Number(extra.quantity);
+
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      return nextExtras;
+    }
+
+    nextExtras[extra.key] = quantity;
+    return nextExtras;
+  }, {});
+  const extrasTotal = extrasPurchased.reduce((total, extra) => total + extra.total, 0);
+
+  return { extras, extrasPurchased, extrasTotal };
+}
+
+function getDiscountPreview(value: string, subtotal: number) {
+  if (value.trim() === "") {
+    return 0;
+  }
+
+  const discount = Number(value);
+
+  if (!Number.isFinite(discount) || discount <= 0) {
+    return 0;
+  }
+
+  return Math.min(discount, subtotal);
 }
 
 function LogsDateSection({
@@ -109,8 +206,8 @@ function DashboardPinModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/72 px-4 pb-4 pt-4 backdrop-blur-sm sm:items-center sm:pb-6 sm:pt-6">
-      <div className="w-full max-w-md rounded-[1.75rem] border border-white/10 bg-[#08110d] shadow-[0_24px_80px_rgba(0,0,0,0.45)]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 px-4 py-6 backdrop-blur-sm sm:px-6">
+      <div className="w-[90%] max-w-md rounded-[1.75rem] border border-white/10 bg-[#08110d] shadow-[0_24px_80px_rgba(0,0,0,0.45)] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]">
         <div className="border-b border-white/8 px-5 py-4 sm:px-6 sm:py-5">
           <p className="text-xs font-medium tracking-[0.24em] text-[#d4af37] uppercase">Enter Dashboard PIN</p>
         </div>
@@ -156,15 +253,490 @@ function DashboardPinModal({
   );
 }
 
+function CompletedLogDetailsModal({
+  entry,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  entry: SessionHistoryEntry | null;
+  onClose: () => void;
+  onSave: (entry: SessionHistoryEntry) => void;
+  onDelete: (sessionId: string) => void;
+}) {
+  if (!entry) {
+    return null;
+  }
+
+  return (
+    <CompletedLogDetailsContent
+      key={entry.sessionId}
+      entry={entry}
+      onClose={onClose}
+      onSave={onSave}
+      onDelete={onDelete}
+    />
+  );
+}
+
+function CompletedLogDetailsContent({
+  entry,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  entry: SessionHistoryEntry;
+  onClose: () => void;
+  onSave: (entry: SessionHistoryEntry) => void;
+  onDelete: (sessionId: string) => void;
+}) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [editStartTime, setEditStartTime] = useState(() => formatDateTimeInput(entry.startedAt));
+  const [editEndTime, setEditEndTime] = useState(() => formatDateTimeInput(entry.endedAt));
+  const [editNotes, setEditNotes] = useState(entry.notes ?? "");
+  const [editDiscount, setEditDiscount] = useState(() =>
+    entry.discount && entry.discount > 0 ? String(entry.discount) : "",
+  );
+  const [editPaymentStatus, setEditPaymentStatus] = useState<PaymentStatus>(() =>
+    getSessionPaymentStatus(entry),
+  );
+  const [editExtras, setEditExtras] = useState<EditableExtra[]>(() => getEditableExtras(entry));
+  const [editError, setEditError] = useState("");
+
+  const trimmedNotes = (entry.notes ?? "").trim();
+  const subtotal = entry.subtotal ?? entry.grandTotal;
+  const discount = entry.discount ?? 0;
+  const payableTotal = entry.payableTotal ?? entry.grandTotal;
+  const hasDiscount = discount > 0;
+  const editStartTimestamp = parseDateTimeInput(editStartTime);
+  const editEndTimestamp = parseDateTimeInput(editEndTime);
+  const editPauseHistory = entry.pauseHistory ?? [];
+  const canPreviewEditedTime =
+    editStartTimestamp !== null &&
+    editEndTimestamp !== null &&
+    editEndTimestamp >= editStartTimestamp;
+  const editedDurationSeconds = canPreviewEditedTime
+    ? calculateElapsedSeconds(editStartTimestamp, editEndTimestamp, editPauseHistory)
+    : 0;
+  const editedGameBill = canPreviewEditedTime
+    ? calculateRunningCharge(
+        editStartTimestamp,
+        entry.ratePerMinute,
+        editEndTimestamp,
+        editPauseHistory,
+      )
+    : 0;
+  const editedExtras = buildEditedExtras(editExtras);
+  const editedSubtotal = editedGameBill + editedExtras.extrasTotal;
+  const editedDiscount = getDiscountPreview(editDiscount, editedSubtotal);
+  const editedPayableTotal = editedSubtotal - editedDiscount;
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setShowDeleteConfirm(false);
+    setEditStartTime(formatDateTimeInput(entry.startedAt));
+    setEditEndTime(formatDateTimeInput(entry.endedAt));
+    setEditNotes(entry.notes ?? "");
+    setEditDiscount(entry.discount && entry.discount > 0 ? String(entry.discount) : "");
+    setEditPaymentStatus(getSessionPaymentStatus(entry));
+    setEditExtras(getEditableExtras(entry));
+    setEditError("");
+  };
+
+  const handleExtraQuantityChange = (index: number, quantity: string) => {
+    if (quantity !== "" && !/^\d+$/.test(quantity)) {
+      return;
+    }
+
+    setEditExtras((currentExtras) =>
+      currentExtras.map((extra, extraIndex) =>
+        extraIndex === index ? { ...extra, quantity } : extra,
+      ),
+    );
+  };
+
+  const handleSaveEdit = () => {
+    const startTimestamp = parseDateTimeInput(editStartTime);
+    const endTimestamp = parseDateTimeInput(editEndTime);
+    const rawDiscount = editDiscount.trim() === "" ? 0 : Number(editDiscount);
+    const hasInvalidQuantity = editExtras.some((extra) => {
+      const quantity = extra.quantity.trim() === "" ? 0 : Number(extra.quantity);
+
+      return !Number.isFinite(quantity) || quantity < 0;
+    });
+
+    if (startTimestamp === null || endTimestamp === null) {
+      setEditError("Enter valid start and end times.");
+      return;
+    }
+
+    if (endTimestamp < startTimestamp) {
+      setEditError("End time cannot be before start time.");
+      return;
+    }
+
+    if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
+      setEditError("Discount cannot be negative.");
+      return;
+    }
+
+    if (hasInvalidQuantity) {
+      setEditError("Extras quantities cannot be negative.");
+      return;
+    }
+
+    const durationSeconds = calculateElapsedSeconds(startTimestamp, endTimestamp, editPauseHistory);
+    const gameBill = calculateRunningCharge(
+      startTimestamp,
+      entry.ratePerMinute,
+      endTimestamp,
+      editPauseHistory,
+    );
+    const nextEditedExtras = buildEditedExtras(editExtras);
+    const nextSubtotal = gameBill + nextEditedExtras.extrasTotal;
+
+    if (rawDiscount > nextSubtotal) {
+      setEditError("Discount cannot exceed subtotal.");
+      return;
+    }
+
+    const nextPayableTotal = nextSubtotal - rawDiscount;
+
+    onSave({
+      ...entry,
+      startedAt: startTimestamp,
+      endedAt: endTimestamp,
+      date: endTimestamp,
+      notes: editNotes,
+      paymentStatus: editPaymentStatus,
+      durationSeconds,
+      totalSeconds: durationSeconds,
+      gameBill,
+      tableCharges: gameBill,
+      extras: nextEditedExtras.extras,
+      extrasPurchased: nextEditedExtras.extrasPurchased,
+      extrasTotal: nextEditedExtras.extrasTotal,
+      subtotal: nextSubtotal,
+      discount: rawDiscount,
+      payableTotal: nextPayableTotal,
+      grandTotal: nextPayableTotal,
+    });
+    setIsEditing(false);
+    setShowDeleteConfirm(false);
+    setEditError("");
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 px-4 pb-3 pt-3 backdrop-blur-sm sm:items-center sm:pb-6 sm:pt-6">
+      <div className="relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-[1.75rem] border border-white/10 bg-[#08110d] shadow-[0_24px_80px_rgba(0,0,0,0.45)] sm:max-h-[calc(100dvh-3rem)]">
+        <div className="flex items-start justify-between gap-4 border-b border-white/8 px-5 py-4 sm:px-6 sm:py-5">
+          <div>
+            <p className="text-xs font-medium tracking-[0.24em] text-[#d4af37] uppercase">
+              {isEditing ? "Edit Session Log" : "Session Log"}
+            </p>
+            <h2 className="mt-2 text-xl font-semibold tracking-tight text-[#f5f1e8] sm:text-2xl">
+              {entry.tableName}
+            </h2>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {isEditing ? (
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#d84b43]/35 bg-[#d84b43]/10 text-[#ffb4ae] transition-all duration-200 active:scale-[0.98]"
+                aria-label="Delete log"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  className="h-5 w-5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 6h18" />
+                  <path d="M8 6V4h8v2" />
+                  <path d="M19 6l-1 14H6L5 6" />
+                  <path d="M10 11v5" />
+                  <path d="M14 11v5" />
+                </svg>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditing(true);
+                  setShowDeleteConfirm(false);
+                }}
+                className="inline-flex h-10 items-center justify-center rounded-full border border-[#d4af37]/35 bg-[#d4af37]/10 px-4 text-sm font-semibold text-[#e8d9a6] transition-all duration-200 active:scale-[0.98]"
+              >
+                Edit
+              </button>
+            )}
+            {!isEditing ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#f5f1e8] transition-all duration-200 active:scale-[0.98]"
+                aria-label="Close completed log"
+              >
+                <span className="text-2xl leading-none">×</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
+          {!isEditing ? (
+            <>
+          <div className="grid gap-2.5 sm:gap-3">
+            <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+              <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Duration</span>
+              <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatDuration(entry.totalSeconds)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+              <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Game Bill</span>
+              <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(entry.gameBill)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+              <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Extras</span>
+              <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(entry.extrasTotal)}</span>
+            </div>
+            {hasDiscount ? (
+              <>
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Original Subtotal</span>
+                  <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(subtotal)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Discount</span>
+                  <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(discount)}</span>
+                </div>
+              </>
+            ) : null}
+            <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-[#d4af37]/30 bg-[#d4af37]/8 px-4 py-3">
+              <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Payable Total</span>
+              <span className="text-2xl font-semibold tracking-tight text-[#f5f1e8] sm:text-4xl">{formatCurrency(payableTotal)}</span>
+            </div>
+          </div>
+
+          {trimmedNotes ? (
+            <section className="mt-4 rounded-[1.5rem] border border-white/8 bg-white/[0.04] px-4 py-3 sm:mt-5 sm:px-5 sm:py-4">
+              <p className="text-xs font-medium tracking-[0.22em] text-[#d4af37] uppercase">Notes</p>
+              <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#f5f1e8] sm:text-base">
+                {trimmedNotes}
+              </p>
+            </section>
+          ) : null}
+
+            </>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-2">
+                  <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">Start Time</span>
+                  <input
+                    type="datetime-local"
+                    value={editStartTime}
+                    onChange={(event) => {
+                      setEditStartTime(event.target.value);
+                      setEditError("");
+                    }}
+                    className="h-12 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 text-sm text-[#f5f1e8] outline-none transition-colors focus:border-[#d4af37]/60"
+                  />
+                </label>
+                <label className="block space-y-2">
+                  <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">End Time</span>
+                  <input
+                    type="datetime-local"
+                    value={editEndTime}
+                    onChange={(event) => {
+                      setEditEndTime(event.target.value);
+                      setEditError("");
+                    }}
+                    className="h-12 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 text-sm text-[#f5f1e8] outline-none transition-colors focus:border-[#d4af37]/60"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-2">
+                <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">Notes</span>
+                <textarea
+                  value={editNotes}
+                  onChange={(event) => setEditNotes(event.target.value)}
+                  placeholder="Customer name, remarks, agreements..."
+                  className="min-h-24 w-full resize-y rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm leading-6 text-[#f5f1e8] outline-none transition-colors placeholder:text-[#6d736a] focus:border-[#d4af37]/60"
+                />
+              </label>
+
+              <section className="rounded-[1.5rem] border border-white/8 bg-white/[0.04] p-4">
+                <p className="text-xs font-medium tracking-[0.22em] text-[#d4af37] uppercase">Extras</p>
+                {editExtras.length > 0 ? (
+                  <div className="mt-3 space-y-3">
+                    {editExtras.map((extra, index) => (
+                      <div
+                        key={`${extra.name}-${extra.price}-${index}`}
+                        className="flex items-center justify-between gap-3 rounded-[1.1rem] border border-white/8 bg-black/10 px-3 py-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[#f5f1e8]">{extra.name}</p>
+                          <p className="mt-1 text-xs text-[#8f9688]">{formatCurrency(extra.price)} each</p>
+                        </div>
+                        <input
+                          type="number"
+                          min="0"
+                          inputMode="numeric"
+                          value={extra.quantity}
+                          onChange={(event) => {
+                            handleExtraQuantityChange(index, event.target.value);
+                            setEditError("");
+                          }}
+                          className="h-11 w-20 shrink-0 rounded-2xl border border-white/10 bg-white/[0.04] px-3 text-right text-sm font-semibold text-[#f5f1e8] outline-none transition-colors focus:border-[#d4af37]/60"
+                          aria-label={`${extra.name} quantity`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-3 text-sm text-[#8f9688]">No extras were added to this session.</p>
+                )}
+              </section>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-2">
+                  <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">Discount</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editDiscount}
+                    onChange={(event) => {
+                      setEditDiscount(event.target.value);
+                      setEditError("");
+                    }}
+                    placeholder="0"
+                    className="h-12 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 text-sm text-[#f5f1e8] outline-none transition-colors placeholder:text-[#6d736a] focus:border-[#d4af37]/60"
+                  />
+                </label>
+
+                <div className="space-y-2">
+                  <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">Payment Status</span>
+                  <div className="grid h-12 grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/[0.04] p-1">
+                    {paymentStatusOptions.map((status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        onClick={() => setEditPaymentStatus(status)}
+                        className={`rounded-[0.85rem] text-sm font-semibold transition-all duration-200 ${
+                          editPaymentStatus === status
+                            ? "bg-[#d4af37] text-[#10110d]"
+                            : "text-[#e8d9a6]"
+                        }`}
+                      >
+                        {status}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-2.5 sm:gap-3">
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Duration</span>
+                  <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatDuration(editedDurationSeconds)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Subtotal</span>
+                  <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(editedSubtotal)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Discount</span>
+                  <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(editedDiscount)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-[#d4af37]/30 bg-[#d4af37]/8 px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Payable Total</span>
+                  <span className="text-2xl font-semibold tracking-tight text-[#f5f1e8] sm:text-4xl">{formatCurrency(editedPayableTotal)}</span>
+                </div>
+              </div>
+
+              {editError ? (
+                <p className="text-sm font-medium text-[#ffb4ae]">{editError}</p>
+              ) : null}
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="inline-flex h-12 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-4 text-sm font-semibold text-[#f5f1e8] transition-all duration-200 active:scale-[0.985]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEdit}
+                  className="inline-flex h-12 items-center justify-center rounded-full bg-[#d4af37] px-4 text-sm font-semibold text-[#10110d] transition-all duration-200 active:scale-[0.985]"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+        {showDeleteConfirm ? (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/76 px-5 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-[1.5rem] border border-white/10 bg-[#08110d] p-5 shadow-[0_20px_60px_rgba(0,0,0,0.45)]">
+              <p className="text-xs font-medium tracking-[0.22em] text-[#d4af37] uppercase">Delete Log</p>
+              <h3 className="mt-3 text-xl font-semibold tracking-tight text-[#f5f1e8]">
+                Remove this completed session?
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-[#aeb4a5]">
+                This deletes the saved log and updates dashboard revenue immediately.
+              </p>
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(false)}
+                  className="inline-flex h-11 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-4 text-sm font-semibold text-[#f5f1e8] transition-all duration-200 active:scale-[0.985]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDelete(entry.sessionId)}
+                  className="inline-flex h-11 items-center justify-center rounded-full bg-[#d84b43] px-4 text-sm font-semibold text-white transition-all duration-200 active:scale-[0.985]"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function LogsView() {
-  const { sessionHistory } = useSessions();
+  const { sessionHistory, updateCompletedSession, deleteCompletedSession } = useSessions();
   const todayLogLabel = formatLogDate(new Date());
+  const [activePaymentFilter, setActivePaymentFilter] = useState<LogPaymentFilter>("All");
+
+  const filteredSessionHistory = useMemo(() => {
+    if (activePaymentFilter === "All") {
+      return sessionHistory;
+    }
+
+    return sessionHistory.filter((session) => getSessionPaymentStatus(session) === activePaymentFilter);
+  }, [activePaymentFilter, sessionHistory]);
 
   const logGroups = useMemo(() => {
     const sectionMap = new Map<string, SessionHistoryEntry[]>();
     const groupedSections: Array<{ dateLabel: string; entries: SessionHistoryEntry[] }> = [];
 
-    sessionHistory.forEach((session) => {
+    filteredSessionHistory.forEach((session) => {
       const dateLabel = formatLogDate(new Date(session.date));
       let dateEntries = sectionMap.get(dateLabel);
 
@@ -178,7 +750,7 @@ function LogsView() {
     });
 
     return groupedSections;
-  }, [sessionHistory]);
+  }, [filteredSessionHistory]);
 
   const [openDateLabels, setOpenDateLabels] = useState<Set<string>>(() => {
     const initialOpenLabel = logGroups.find((group) => group.dateLabel === todayLogLabel)?.dateLabel ?? null;
@@ -186,6 +758,7 @@ function LogsView() {
     return initialOpenLabel ? new Set([initialOpenLabel]) : new Set();
   });
   const [lastSeenHistoryLength, setLastSeenHistoryLength] = useState(sessionHistory.length);
+  const [selectedLogEntry, setSelectedLogEntry] = useState<SessionHistoryEntry | null>(null);
 
   const hasTodayGroup = logGroups.some((group) => group.dateLabel === todayLogLabel);
   const shouldForceOpenToday = hasTodayGroup && sessionHistory.length > lastSeenHistoryLength;
@@ -208,7 +781,7 @@ function LogsView() {
     });
   };
 
-  if (logGroups.length === 0) {
+  if (sessionHistory.length === 0) {
     return (
       <section className="mt-4 flex min-h-[calc(100vh-10rem)] items-center justify-center px-2 sm:mt-5">
         <div className="w-full max-w-xl rounded-[1.75rem] border border-white/8 bg-white/[0.05] px-6 py-12 text-center shadow-[0_18px_50px_rgba(0,0,0,0.28)] backdrop-blur-sm sm:px-8 sm:py-14">
@@ -225,15 +798,37 @@ function LogsView() {
   }
 
   return (
-    <section className="space-y-3 sm:space-y-4">
+    <>
+      <section className="space-y-3 sm:space-y-4">
       <header className="rounded-[1.6rem] border border-white/8 bg-white/[0.04] px-5 py-2.5 shadow-[0_14px_40px_rgba(0,0,0,0.2)] backdrop-blur-sm sm:px-6 sm:py-2.5">
         <h1 className="text-[1.7rem] font-semibold tracking-tight text-[#f8f4ea] sm:text-[1.75rem]">
           Logs
         </h1>
       </header>
 
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {logPaymentFilters.map((filter) => {
+          const selected = activePaymentFilter === filter;
+
+          return (
+            <button
+              key={filter}
+              type="button"
+              className={`h-10 shrink-0 rounded-full border px-4 text-sm font-semibold transition-all duration-200 active:scale-[0.985] ${
+                selected
+                  ? "border-[#d4af37] bg-[#d4af37] text-[#10110d]"
+                  : "border-white/10 bg-white/[0.04] text-[#e8d9a6]"
+              }`}
+              onClick={() => setActivePaymentFilter(filter)}
+            >
+              {filter}
+            </button>
+          );
+        })}
+      </div>
+
       <div className="space-y-3 sm:space-y-4">
-        {logGroups.map((group) => (
+        {logGroups.length > 0 ? logGroups.map((group) => (
           <LogsDateSection
             key={group.dateLabel}
             dateLabel={group.dateLabel}
@@ -242,12 +837,32 @@ function LogsView() {
             onToggle={() => toggleDateSection(group.dateLabel)}
           >
             {group.entries.map((entry) => (
-              <LogCard key={entry.sessionId} entry={entry} />
+              <LogCard key={entry.sessionId} entry={entry} onSelect={setSelectedLogEntry} />
             ))}
           </LogsDateSection>
-        ))}
+        )) : (
+          <div className="rounded-[1.5rem] border border-white/8 bg-white/[0.05] px-5 py-8 text-center shadow-[0_18px_50px_rgba(0,0,0,0.28)] backdrop-blur-sm sm:px-6">
+            <p className="text-sm font-medium text-[#aeb4a5]">
+              No {activePaymentFilter.toLowerCase()} sessions found.
+            </p>
+          </div>
+        )}
       </div>
-    </section>
+      </section>
+
+      <CompletedLogDetailsModal
+        entry={selectedLogEntry}
+        onClose={() => setSelectedLogEntry(null)}
+        onSave={(updatedEntry) => {
+          updateCompletedSession(updatedEntry);
+          setSelectedLogEntry(updatedEntry);
+        }}
+        onDelete={(sessionId) => {
+          deleteCompletedSession(sessionId);
+          setSelectedLogEntry(null);
+        }}
+      />
+    </>
   );
 }
 

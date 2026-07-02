@@ -7,6 +7,8 @@ type LogCardProps = {
 
 export function LogCard({ entry, onSelect }: LogCardProps) {
   const isInteractive = Boolean(onSelect);
+  const payableTotal = entry.payableTotal ?? entry.grandTotal;
+  const paymentStatus = entry.paymentStatus ?? "Paid";
   const timeFormatter = new Intl.DateTimeFormat("en-US", {
     hour: "numeric",
     minute: "2-digit",
@@ -43,7 +45,7 @@ export function LogCard({ entry, onSelect }: LogCardProps) {
         </div>
 
         <div className="rounded-full border border-[#d4af37]/20 bg-[#d4af37]/10 px-3 py-1 text-xs font-semibold tracking-[0.18em] text-[#e8d9a6] uppercase">
-          {entry.status}
+          {paymentStatus}
         </div>
       </div>
 
@@ -65,7 +67,7 @@ export function LogCard({ entry, onSelect }: LogCardProps) {
         <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#d4af37]/25 bg-[#d4af37]/8 px-3 py-2.5 sm:px-4">
           <span className="text-sm font-semibold text-[#e8d9a6] sm:text-[0.95rem]">Total</span>
           <span className="text-sm font-semibold text-[#e8d9a6] sm:text-[0.95rem]">
-            {formatLogAmount(entry.grandTotal)}
+            {formatLogAmount(payableTotal)}
           </span>
         </div>
       </div>

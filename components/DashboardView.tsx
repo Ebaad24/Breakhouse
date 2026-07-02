@@ -41,7 +41,13 @@ function isSameMonth(timestampA: number, timestampB: number) {
 }
 
 function getRevenueTotal(entries: SessionHistoryEntry[], predicate: (entry: SessionHistoryEntry) => boolean) {
-  return entries.reduce((total, entry) => (predicate(entry) ? total + entry.grandTotal : total), 0);
+  return entries.reduce(
+    (total, entry) =>
+      predicate(entry) && (entry.paymentStatus ?? "Paid") === "Paid"
+        ? total + (entry.payableTotal ?? entry.grandTotal)
+        : total,
+    0,
+  );
 }
 
 function DashboardMetricCard({

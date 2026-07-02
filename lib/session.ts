@@ -1,5 +1,5 @@
 import type { TableName } from "../types/home";
-import type { TableExtras } from "../types/session";
+import type { PauseHistoryEntry, TableExtras } from "../types/session";
 import type { ExtraMenuItem } from "../types/extras";
 
 const tableRates: Record<TableName, number> = {
@@ -27,13 +27,43 @@ export function formatCurrency(amount: number) {
   return `₹${amount.toFixed(2)}`;
 }
 
-export function calculateRunningCharge(startedAt: number, ratePerMinute: number, now: number) {
-  const elapsedMinutes = (now - startedAt) / 60000;
-  return elapsedMinutes * ratePerMinute;
+export function calculatePauseDurationSeconds(pausedAt: number, resumedAt: number) {
+  return Math.max(0, Math.floor((resumedAt - pausedAt) / 1000));
 }
 
-export function calculateElapsedSeconds(startedAt: number, now: number) {
-  return Math.max(0, Math.floor((now - startedAt) / 1000));
+export function calculatePausedSeconds(
+  pauseHistory: PauseHistoryEntry[] = [],
+  activePausedAt: number | null = null,
+  now: number = Date.now(),
+) {
+  const completedPausedSeconds = pauseHistory.reduce(
+    (total, pause) => total + pause.durationSeconds,
+    0,
+  );
+  const activePausedSeconds = activePausedAt === null ? 0 : calculatePauseDurationSeconds(activePausedAt, now);
+
+  return completedPausedSeconds + activePausedSeconds;
+}
+
+export function calculateRunningCharge(
+  startedAt: number,
+  ratePerMinute: number,
+  now: number,
+  pauseHistory: PauseHistoryEntry[] = [],
+  activePausedAt: number | null = null,
+) {
+  const billedMinutes = Math.floor(calculateElapsedSeconds(startedAt, now, pauseHistory, activePausedAt) / 60);
+  return billedMinutes * ratePerMinute;
+}
+
+export function calculateElapsedSeconds(
+  startedAt: number,
+  now: number,
+  pauseHistory: PauseHistoryEntry[] = [],
+  activePausedAt: number | null = null,
+) {
+  const rawElapsedSeconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return Math.max(0, rawElapsedSeconds - calculatePausedSeconds(pauseHistory, activePausedAt, now));
 }
 
 export function calculateTableCharge(startedAt: number, ratePerMinute: number, now: number) {
