@@ -19,7 +19,13 @@ import {
   buildExtraPriceMap,
 } from "../lib/session";
 import type { TableName } from "../types/home";
-import type { SessionHistoryEntry, TableSessionMap } from "../types/session";
+import type {
+  PauseHistoryEntry,
+  SessionHistoryEntry,
+  SplitPlayerClosedBill,
+  TableExtras,
+  TableSessionMap,
+} from "../types/session";
 import type { ExtraMenuItem } from "../types/extras";
 import { defaultExtraMenuItems } from "../data/extras";
 
@@ -45,6 +51,24 @@ type SessionsContextValue = {
   updateSessionNotes: (tableName: TableName, notes: string) => void;
   pauseSession: (tableName: TableName) => void;
   resumeSession: (tableName: TableName) => void;
+  enableSplitMode: (tableName: TableName, openingGameBalance: number) => void;
+  disableSplitMode: (tableName: TableName) => void;
+  updateSplitPlayerName: (tableName: TableName, playerId: string, name: string) => void;
+  closeSplitPlayer: (
+    tableName: TableName,
+    playerId: string,
+    bill: Omit<SplitPlayerClosedBill, "closedAt">,
+  ) => void;
+  addSplitPlayer: (tableName: TableName) => void;
+  addSplitGameEntry: (tableName: TableName) => void;
+  updateSplitGameEntry: (
+    tableName: TableName,
+    gameEntryId: string,
+    updates: { winnerPlayerId?: string; payerPlayerId?: string | null },
+  ) => void;
+  addSplitExtraItem: (tableName: TableName, itemId: string, playerId: string) => void;
+  decrementSplitExtraItem: (tableName: TableName, lineItemId: string) => void;
+  updateSplitExtraAssignment: (tableName: TableName, lineItemId: string, playerId: string) => void;
   freezeSession: (tableName: TableName) => SessionHistoryEntry | null;
   finalizeSession: (tableName: TableName, completedSession: SessionHistoryEntry) => void;
   updateCompletedSession: (completedSession: SessionHistoryEntry) => void;
@@ -63,6 +87,51 @@ function createInitialSessions() {
     accumulator[tableName] = null;
     return accumulator;
   }, {} as TableSessionMap);
+}
+
+function calculatePauseOverlapSeconds(
+  segmentStartedAt: number,
+  segmentEndedAt: number,
+  pauseHistory: PauseHistoryEntry[],
+  activePausedAt: number | null,
+) {
+  const pauseWindows = activePausedAt === null
+    ? pauseHistory
+    : [
+        ...pauseHistory,
+        {
+          pausedAt: activePausedAt,
+          resumedAt: segmentEndedAt,
+          durationSeconds: 0,
+        },
+      ];
+
+  return pauseWindows.reduce((total, pause) => {
+    const overlapStartedAt = Math.max(segmentStartedAt, pause.pausedAt);
+    const overlapEndedAt = Math.min(segmentEndedAt, pause.resumedAt);
+    const overlapSeconds = Math.max(0, Math.floor((overlapEndedAt - overlapStartedAt) / 1000));
+
+    return total + overlapSeconds;
+  }, 0);
+}
+
+function calculateSegmentDurationSeconds(
+  segmentStartedAt: number,
+  segmentEndedAt: number,
+  pauseHistory: PauseHistoryEntry[],
+  activePausedAt: number | null,
+) {
+  const rawSeconds = Math.max(0, Math.floor((segmentEndedAt - segmentStartedAt) / 1000));
+
+  return Math.max(
+    0,
+    rawSeconds - calculatePauseOverlapSeconds(
+      segmentStartedAt,
+      segmentEndedAt,
+      pauseHistory,
+      activePausedAt,
+    ),
+  );
 }
 
 export function SessionsProvider({ children }: { children: ReactNode }) {
@@ -101,6 +170,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
           notes: "",
           pausedAt: null,
           pauseHistory: [],
+          splitMode: null,
         },
       };
     });
@@ -284,6 +354,452 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const enableSplitMode = useCallback((tableName: TableName, openingGameBalance: number) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const openingExtras: TableExtras = { ...currentSession.extras };
+      const player1Id = crypto.randomUUID();
+      const player2Id = crypto.randomUUID();
+      const extraLineItems = Object.entries(currentSession.extras)
+        .filter((entry): entry is [string, number] => typeof entry[1] === "number" && entry[1] > 0)
+        .map(([itemId, quantity]) => ({
+          id: crypto.randomUUID(),
+          itemId,
+          assignedToPlayerId: player1Id,
+          quantity,
+        }));
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: {
+            enabledAt: Date.now(),
+            players: [
+              {
+                id: player1Id,
+                name: "Player 1",
+                joinedAt: Date.now(),
+                openingGameBalance,
+                openingExtras,
+              },
+              {
+                id: player2Id,
+                name: "Player 2",
+                joinedAt: Date.now(),
+                openingGameBalance: 0,
+                openingExtras: {},
+              },
+            ],
+            extraLineItems,
+            gameEntries: [],
+          },
+        },
+      };
+    });
+  }, []);
+
+  const disableSplitMode = useCallback((tableName: TableName) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: null,
+        },
+      };
+    });
+  }, []);
+
+  const updateSplitPlayerName = useCallback((tableName: TableName, playerId: string, name: string) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: {
+            ...currentSession.splitMode,
+            players: currentSession.splitMode.players.map((player) =>
+              player.id === playerId ? { ...player, name } : player,
+            ),
+          },
+        },
+      };
+    });
+  }, []);
+
+  const closeSplitPlayer = useCallback((
+    tableName: TableName,
+    playerId: string,
+    bill: Omit<SplitPlayerClosedBill, "closedAt">,
+  ) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const player = currentSession.splitMode.players.find((item) => item.id === playerId);
+
+      if (!player || player.closedBill) {
+        return currentSessions;
+      }
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: {
+            ...currentSession.splitMode,
+            players: currentSession.splitMode.players.map((item) =>
+              item.id === playerId
+                ? {
+                    ...item,
+                    closedBill: {
+                      ...bill,
+                      closedAt: Date.now(),
+                    },
+                  }
+                : item,
+            ),
+          },
+        },
+      };
+    });
+  }, []);
+
+  const addSplitPlayer = useCallback((tableName: TableName) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const nextPlayerNumber = currentSession.splitMode.players.length + 1;
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: {
+            ...currentSession.splitMode,
+            players: [
+              ...currentSession.splitMode.players,
+              {
+                id: crypto.randomUUID(),
+                name: `Player ${nextPlayerNumber}`,
+                joinedAt: Date.now(),
+                openingGameBalance: 0,
+                openingExtras: {},
+              },
+            ],
+          },
+        },
+      };
+    });
+  }, []);
+
+  const addSplitGameEntry = useCallback((tableName: TableName) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const activePlayers = currentSession.splitMode.players.filter((player) => !player.closedBill);
+
+      if (activePlayers.length < 2) {
+        return currentSessions;
+      }
+
+      const currentGameEntries = currentSession.splitMode.gameEntries ?? [];
+      const previousGameEntry = currentGameEntries.at(-1);
+      const segmentStartedAt =
+        previousGameEntry?.endedAt ?? previousGameEntry?.startedAt ?? currentSession.splitMode.enabledAt;
+      const segmentEndedAt = Date.now();
+      const durationSeconds = calculateSegmentDurationSeconds(
+        segmentStartedAt,
+        segmentEndedAt,
+        currentSession.pauseHistory ?? [],
+        currentSession.pausedAt ?? null,
+      );
+      const cost = Math.floor(durationSeconds / 60) * currentSession.ratePerMinute;
+      const winnerPlayerId = activePlayers[0].id;
+      const payerPlayerId =
+        activePlayers.length === 2
+          ? activePlayers.find((player) => player.id !== winnerPlayerId)?.id ?? null
+          : activePlayers.find((player) => player.id !== winnerPlayerId)?.id ?? null;
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: {
+            ...currentSession.splitMode,
+            gameEntries: [
+              ...currentGameEntries,
+              {
+                id: crypto.randomUUID(),
+                number: currentGameEntries.length + 1,
+                winnerPlayerId,
+                payerPlayerId,
+                startedAt: segmentStartedAt,
+                endedAt: segmentEndedAt,
+                durationSeconds,
+                cost,
+              },
+            ],
+          },
+        },
+      };
+    });
+  }, []);
+
+  const updateSplitGameEntry = useCallback((
+    tableName: TableName,
+    gameEntryId: string,
+    updates: { winnerPlayerId?: string; payerPlayerId?: string | null },
+  ) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const activePlayers = currentSession.splitMode.players.filter((player) => !player.closedBill);
+      const activePlayerIds = new Set(activePlayers.map((player) => player.id));
+      const currentGameEntries = currentSession.splitMode.gameEntries ?? [];
+      const gameEntry = currentGameEntries.find((entry) => entry.id === gameEntryId);
+
+      if (!gameEntry) {
+        return currentSessions;
+      }
+
+      const nextWinnerPlayerId = updates.winnerPlayerId ?? gameEntry.winnerPlayerId;
+
+      if (!activePlayerIds.has(nextWinnerPlayerId)) {
+        return currentSessions;
+      }
+
+      let nextPayerPlayerId =
+        activePlayers.length === 2
+          ? activePlayers.find((player) => player.id !== nextWinnerPlayerId)?.id ?? null
+          : updates.payerPlayerId === undefined
+            ? gameEntry.payerPlayerId
+            : updates.payerPlayerId;
+
+      if (nextPayerPlayerId === nextWinnerPlayerId) {
+        nextPayerPlayerId = activePlayers.find((player) => player.id !== nextWinnerPlayerId)?.id ?? null;
+      }
+
+      if (nextPayerPlayerId !== null && !activePlayerIds.has(nextPayerPlayerId)) {
+        return currentSessions;
+      }
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: {
+            ...currentSession.splitMode,
+            gameEntries: currentGameEntries.map((entry) =>
+              entry.id === gameEntryId
+                ? {
+                    ...entry,
+                    winnerPlayerId: nextWinnerPlayerId,
+                    payerPlayerId: nextPayerPlayerId,
+                  }
+                : entry,
+            ),
+          },
+        },
+      };
+    });
+  }, []);
+
+  const addSplitExtraItem = useCallback((tableName: TableName, itemId: string, playerId: string) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const player = currentSession.splitMode.players.find((item) => item.id === playerId);
+
+      if (!player || player.closedBill) {
+        return currentSessions;
+      }
+
+      const currentQuantity = currentSession.extras[itemId] ?? 0;
+      const existingLineItem = currentSession.splitMode.extraLineItems.find(
+        (lineItem) => lineItem.itemId === itemId && lineItem.assignedToPlayerId === playerId,
+      );
+      const nextLineItems = existingLineItem
+        ? currentSession.splitMode.extraLineItems.map((lineItem) =>
+            lineItem.id === existingLineItem.id
+              ? { ...lineItem, quantity: lineItem.quantity + 1 }
+              : lineItem,
+          )
+        : [
+            ...currentSession.splitMode.extraLineItems,
+            {
+              id: crypto.randomUUID(),
+              itemId,
+              assignedToPlayerId: playerId,
+              quantity: 1,
+            },
+          ];
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          extras: {
+            ...currentSession.extras,
+            [itemId]: currentQuantity + 1,
+          },
+          splitMode: {
+            ...currentSession.splitMode,
+            extraLineItems: nextLineItems,
+          },
+        },
+      };
+    });
+  }, []);
+
+  const decrementSplitExtraItem = useCallback((tableName: TableName, lineItemId: string) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const lineItem = currentSession.splitMode.extraLineItems.find((item) => item.id === lineItemId);
+
+      if (!lineItem) {
+        return currentSessions;
+      }
+
+      const assignedPlayer = currentSession.splitMode.players.find(
+        (player) => player.id === lineItem.assignedToPlayerId,
+      );
+
+      if (!assignedPlayer || assignedPlayer.closedBill) {
+        return currentSessions;
+      }
+
+      const currentQuantity = currentSession.extras[lineItem.itemId] ?? 0;
+      const nextExtras = { ...currentSession.extras };
+
+      if (currentQuantity <= 1) {
+        delete nextExtras[lineItem.itemId];
+      } else {
+        nextExtras[lineItem.itemId] = currentQuantity - 1;
+      }
+
+      const nextLineItems =
+        lineItem.quantity <= 1
+          ? currentSession.splitMode.extraLineItems.filter((item) => item.id !== lineItemId)
+          : currentSession.splitMode.extraLineItems.map((item) =>
+              item.id === lineItemId ? { ...item, quantity: item.quantity - 1 } : item,
+            );
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          extras: nextExtras,
+          splitMode: {
+            ...currentSession.splitMode,
+            extraLineItems: nextLineItems,
+          },
+        },
+      };
+    });
+  }, []);
+
+  const updateSplitExtraAssignment = useCallback((tableName: TableName, lineItemId: string, playerId: string) => {
+    setSessions((currentSessions) => {
+      const currentSession = currentSessions[tableName];
+
+      if (!currentSession || currentSession.endedAt !== null || !currentSession.splitMode) {
+        return currentSessions;
+      }
+
+      const targetPlayer = currentSession.splitMode.players.find((player) => player.id === playerId);
+
+      if (!targetPlayer || targetPlayer.closedBill) {
+        return currentSessions;
+      }
+
+      const lineItem = currentSession.splitMode.extraLineItems.find((item) => item.id === lineItemId);
+
+      if (!lineItem || lineItem.assignedToPlayerId === playerId) {
+        return currentSessions;
+      }
+
+      const currentAssignedPlayer = currentSession.splitMode.players.find(
+        (player) => player.id === lineItem.assignedToPlayerId,
+      );
+
+      if (!currentAssignedPlayer || currentAssignedPlayer.closedBill) {
+        return currentSessions;
+      }
+
+      const mergeTarget = currentSession.splitMode.extraLineItems.find(
+        (item) =>
+          item.id !== lineItemId &&
+          item.itemId === lineItem.itemId &&
+          item.assignedToPlayerId === playerId,
+      );
+      const nextLineItems = mergeTarget
+        ? currentSession.splitMode.extraLineItems
+            .filter((item) => item.id !== lineItemId)
+            .map((item) =>
+              item.id === mergeTarget.id
+                ? { ...item, quantity: item.quantity + lineItem.quantity }
+                : item,
+            )
+        : currentSession.splitMode.extraLineItems.map((item) =>
+            item.id === lineItemId ? { ...item, assignedToPlayerId: playerId } : item,
+          );
+
+      return {
+        ...currentSessions,
+        [tableName]: {
+          ...currentSession,
+          splitMode: {
+            ...currentSession.splitMode,
+            extraLineItems: nextLineItems,
+          },
+        },
+      };
+    });
+  }, []);
+
   const freezeSession = useCallback((tableName: TableName) => {
     const currentSession = sessions[tableName];
 
@@ -341,6 +857,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       notes: currentSession.notes,
       pausedAt: null,
       pauseHistory,
+      splitMode: currentSession.splitMode,
       totalSeconds: calculateElapsedSeconds(currentSession.startedAt, endedAt, pauseHistory),
       gameBill: tableCharges,
       tableCharges,
@@ -429,6 +946,16 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       updateSessionNotes,
       pauseSession,
       resumeSession,
+      enableSplitMode,
+      disableSplitMode,
+      updateSplitPlayerName,
+      closeSplitPlayer,
+      addSplitPlayer,
+      addSplitGameEntry,
+      updateSplitGameEntry,
+      addSplitExtraItem,
+      decrementSplitExtraItem,
+      updateSplitExtraAssignment,
       freezeSession,
       finalizeSession,
       updateCompletedSession,
@@ -442,7 +969,14 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     [
       addExtraItem,
       addExtraMenuItem,
+      addSplitPlayer,
+      addSplitGameEntry,
+      addSplitExtraItem,
+      closeSplitPlayer,
       decrementExtraItem,
+      decrementSplitExtraItem,
+      disableSplitMode,
+      enableSplitMode,
       extraMenuItems,
       finalizeSession,
       freezeSession,
@@ -457,9 +991,12 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       deleteExtraMenuItem,
       deleteCompletedSession,
       updateExtraMenuItem,
+      updateSplitExtraAssignment,
+      updateSplitGameEntry,
       updateCompletedSession,
       updateDashboardPin,
       updateSessionNotes,
+      updateSplitPlayerName,
       updateTableRate,
     ],
   );

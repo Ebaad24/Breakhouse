@@ -57,6 +57,30 @@ function getSessionPaymentStatus(entry: SessionHistoryEntry): PaymentStatus {
   return entry.paymentStatus ?? "Paid";
 }
 
+function getGameUnitLabel(tableName: TableName) {
+  if (tableName.toLowerCase().includes("pool")) {
+    return "Game";
+  }
+
+  if (tableName.toLowerCase().includes("snooker")) {
+    return "Frame";
+  }
+
+  return "Game / Frame";
+}
+
+function getGamesSectionLabel(gameUnitLabel: string) {
+  if (gameUnitLabel === "Game") {
+    return "Games";
+  }
+
+  if (gameUnitLabel === "Frame") {
+    return "Frames";
+  }
+
+  return "Games / Frames";
+}
+
 type EditableExtra = {
   key: string;
   name: string;
@@ -268,6 +292,18 @@ function CompletedLogDetailsModal({
     return null;
   }
 
+  if (entry.splitSnapshot) {
+    return (
+      <CompletedSplitLogDetailsContent
+        key={entry.sessionId}
+        entry={entry}
+        onClose={onClose}
+        onSave={onSave}
+        onDelete={onDelete}
+      />
+    );
+  }
+
   return (
     <CompletedLogDetailsContent
       key={entry.sessionId}
@@ -276,6 +312,443 @@ function CompletedLogDetailsModal({
       onSave={onSave}
       onDelete={onDelete}
     />
+  );
+}
+
+function CompletedSplitLogDetailsContent({
+  entry,
+  onClose,
+  onSave,
+  onDelete,
+}: {
+  entry: SessionHistoryEntry;
+  onClose: () => void;
+  onSave: (entry: SessionHistoryEntry) => void;
+  onDelete: (sessionId: string) => void;
+}) {
+  const snapshot = entry.splitSnapshot;
+  const [isEditing, setIsEditing] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [openPlayerIds, setOpenPlayerIds] = useState<Set<string>>(() =>
+    new Set(snapshot?.players[0] ? [snapshot.players[0].id] : []),
+  );
+  const [gamesOpen, setGamesOpen] = useState(false);
+  const [editNotes, setEditNotes] = useState(entry.notes ?? "");
+  const [editDiscount, setEditDiscount] = useState(() =>
+    entry.discount && entry.discount > 0 ? String(entry.discount) : "",
+  );
+  const [editPaymentStatus, setEditPaymentStatus] = useState<PaymentStatus>(() =>
+    getSessionPaymentStatus(entry),
+  );
+  const [editError, setEditError] = useState("");
+
+  if (!snapshot) {
+    return null;
+  }
+
+  const trimmedNotes = (snapshot.notes ?? "").trim();
+  const gameUnitLabel = getGameUnitLabel(entry.tableName);
+  const gamesSectionLabel = getGamesSectionLabel(gameUnitLabel);
+  const discount = entry.discount ?? snapshot.discount ?? 0;
+  const payableTotal = entry.payableTotal ?? snapshot.payableTotal ?? entry.grandTotal;
+  const subtotal = entry.subtotal ?? snapshot.subtotal ?? entry.grandTotal;
+  const editDiscountPreview = getDiscountPreview(editDiscount, subtotal);
+  const editPayableTotal = subtotal - editDiscountPreview;
+
+  const togglePlayer = (playerId: string) => {
+    setOpenPlayerIds((currentIds) => {
+      const nextIds = new Set(currentIds);
+
+      if (nextIds.has(playerId)) {
+        nextIds.delete(playerId);
+      } else {
+        nextIds.add(playerId);
+      }
+
+      return nextIds;
+    });
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setShowDeleteConfirm(false);
+    setEditNotes(entry.notes ?? "");
+    setEditDiscount(entry.discount && entry.discount > 0 ? String(entry.discount) : "");
+    setEditPaymentStatus(getSessionPaymentStatus(entry));
+    setEditError("");
+  };
+
+  const handleSaveEdit = () => {
+    const rawDiscount = editDiscount.trim() === "" ? 0 : Number(editDiscount);
+
+    if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
+      setEditError("Discount cannot be negative.");
+      return;
+    }
+
+    if (rawDiscount > subtotal) {
+      setEditError("Discount cannot exceed subtotal.");
+      return;
+    }
+
+    const nextPayableTotal = subtotal - rawDiscount;
+
+    onSave({
+      ...entry,
+      notes: editNotes,
+      discount: rawDiscount,
+      payableTotal: nextPayableTotal,
+      grandTotal: nextPayableTotal,
+      paymentStatus: editPaymentStatus,
+      splitSnapshot: {
+        ...snapshot,
+        notes: editNotes,
+        discount: rawDiscount,
+        payableTotal: nextPayableTotal,
+        paymentStatus: editPaymentStatus,
+      },
+    });
+    setIsEditing(false);
+    setShowDeleteConfirm(false);
+    setEditError("");
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 px-4 pb-3 pt-3 backdrop-blur-sm sm:items-center sm:pb-6 sm:pt-6">
+      <div className="relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-[1.75rem] border border-white/10 bg-[#08110d] shadow-[0_24px_80px_rgba(0,0,0,0.45)] sm:max-h-[calc(100dvh-3rem)]">
+        <div className="flex items-start justify-between gap-4 border-b border-white/8 px-5 py-4 sm:px-6 sm:py-5">
+          <div>
+            <p className="text-xs font-medium tracking-[0.24em] text-[#d4af37] uppercase">
+              {isEditing ? "Edit Split Log" : "Split Session Log"}
+            </p>
+            <h2 className="mt-2 text-xl font-semibold tracking-tight text-[#f5f1e8] sm:text-2xl">
+              {entry.tableName}
+            </h2>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {isEditing ? (
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-[#d84b43]/35 bg-[#d84b43]/10 text-[#ffb4ae] transition-all duration-200 active:scale-[0.98]"
+                aria-label="Delete log"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 6h18" />
+                  <path d="M8 6V4h8v2" />
+                  <path d="M19 6l-1 14H6L5 6" />
+                  <path d="M10 11v5" />
+                  <path d="M14 11v5" />
+                </svg>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditing(true);
+                  setShowDeleteConfirm(false);
+                }}
+                className="inline-flex h-10 items-center justify-center rounded-full border border-[#d4af37]/35 bg-[#d4af37]/10 px-4 text-sm font-semibold text-[#e8d9a6] transition-all duration-200 active:scale-[0.98]"
+              >
+                Edit
+              </button>
+            )}
+            {!isEditing ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-[#f5f1e8] transition-all duration-200 active:scale-[0.98]"
+                aria-label="Close completed log"
+              >
+                <span className="text-2xl leading-none">×</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
+          {!isEditing ? (
+            <>
+              <div className="grid gap-2.5 sm:gap-3">
+                {[
+                  ["Start Time", new Date(snapshot.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })],
+                  ["End Time", new Date(snapshot.endedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })],
+                  ["Duration", formatDuration(snapshot.totalSeconds)],
+                  ["Overall Subtotal", formatCurrency(subtotal)],
+                  ["Overall Discount", formatCurrency(discount)],
+                  ["Overall Payable", formatCurrency(payableTotal)],
+                  ["Payment Status", getSessionPaymentStatus(entry)],
+                ].map(([label, value]) => (
+                  <div
+                    key={label}
+                    className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3"
+                  >
+                    <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">{label}</span>
+                    <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{value}</span>
+                  </div>
+                ))}
+              </div>
+
+              {trimmedNotes ? (
+                <section className="mt-4 rounded-[1.5rem] border border-white/8 bg-white/[0.04] px-4 py-3 sm:mt-5 sm:px-5 sm:py-4">
+                  <p className="text-xs font-medium tracking-[0.22em] text-[#d4af37] uppercase">Notes</p>
+                  <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#f5f1e8] sm:text-base">
+                    {trimmedNotes}
+                  </p>
+                </section>
+              ) : null}
+
+              <section className="mt-4 overflow-hidden rounded-[1.5rem] border border-white/8 bg-white/[0.04] sm:mt-5">
+                <div className="border-b border-white/8 px-4 py-3 sm:px-5">
+                  <p className="text-xs font-medium tracking-[0.22em] text-[#d4af37] uppercase">Players</p>
+                </div>
+                <div className="space-y-2 px-4 py-3 sm:px-5 sm:py-4">
+                  {snapshot.players.map((player) => {
+                    const playerOpen = openPlayerIds.has(player.id);
+
+                    return (
+                      <div key={player.id} className="overflow-hidden rounded-2xl border border-white/8 bg-black/18">
+                        <button
+                          type="button"
+                          className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left"
+                          onClick={() => togglePlayer(player.id)}
+                          aria-expanded={playerOpen}
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-[#f5f1e8]">{player.name}</p>
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-semibold tracking-[0.14em] text-[#aeb4a5] uppercase">
+                                {player.status}
+                              </span>
+                              <span className="rounded-full border border-[#d4af37]/25 bg-[#d4af37]/10 px-2 py-0.5 text-[10px] font-semibold tracking-[0.14em] text-[#e8d9a6] uppercase">
+                                {player.paymentStatus}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-sm font-semibold text-[#e8d9a6]">
+                            {formatCurrency(player.payableTotal)}
+                          </span>
+                        </button>
+
+                        <div
+                          className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            playerOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+                          }`}
+                        >
+                          <div className={`min-h-0 overflow-hidden px-3.5 ${playerOpen ? "pb-3" : "h-0 pb-0"}`}>
+                            <div className="space-y-1.5 border-t border-white/8 pt-2">
+                              {[
+                                ["Opening", player.openingBalance],
+                                ["Game/Frame Charges", player.gameCharges],
+                                ["Extras", player.extrasTotal],
+                                ["Discount", player.discount],
+                                ["Payable", player.payableTotal],
+                              ].map(([label, value]) => (
+                                <div key={label} className="flex items-center justify-between gap-4 text-xs">
+                                  <span className="font-medium tracking-[0.12em] text-[#8f9688] uppercase">{label}</span>
+                                  <span className="font-semibold text-[#f5f1e8]">{formatCurrency(value as number)}</span>
+                                </div>
+                              ))}
+                              {player.checkoutAt ? (
+                                <div className="flex items-center justify-between gap-4 text-xs">
+                                  <span className="font-medium tracking-[0.12em] text-[#8f9688] uppercase">Checkout</span>
+                                  <span className="font-semibold text-[#f5f1e8]">
+                                    {new Date(player.checkoutAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                                  </span>
+                                </div>
+                              ) : null}
+
+                              <div className="pt-2">
+                                <p className="text-[10px] font-medium tracking-[0.14em] text-[#d4af37] uppercase">Assigned Extras</p>
+                                {player.extras.length > 0 ? (
+                                  <div className="mt-2 space-y-1.5">
+                                    {player.extras.map((extra, index) => (
+                                      <div key={`${extra.itemId}-${index}`} className="flex items-center justify-between gap-3 text-xs text-[#f5f1e8]">
+                                        <span className="min-w-0 truncate">
+                                          {extra.name} ×{extra.quantity}
+                                        </span>
+                                        <span className="shrink-0 font-semibold text-[#e8d9a6]">{formatCurrency(extra.total)}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <p className="mt-2 text-xs text-[#8f9688]">No assigned extras.</p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="mt-4 overflow-hidden rounded-[1.5rem] border border-white/8 bg-white/[0.04] sm:mt-5">
+                <button
+                  type="button"
+                  className="flex min-h-12 w-full items-center justify-between gap-4 px-4 py-3 text-left transition-colors duration-200 hover:bg-white/[0.02] sm:min-h-[3.25rem] sm:px-5"
+                  onClick={() => setGamesOpen((current) => !current)}
+                  aria-expanded={gamesOpen}
+                >
+                  <span className="text-xs font-medium tracking-[0.22em] text-[#d4af37] uppercase">
+                    {gamesSectionLabel} {gamesOpen ? "▲" : "▼"}
+                  </span>
+                  <span className="text-xs font-semibold tracking-[0.16em] text-[#e8d9a6] uppercase">
+                    {snapshot.games.length}
+                  </span>
+                </button>
+                <div
+                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    gamesOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+                  }`}
+                >
+                  <div className={`min-h-0 overflow-hidden px-4 sm:px-5 ${gamesOpen ? "pb-3 sm:pb-4" : "h-0 pb-0"}`}>
+                    <div className="space-y-2">
+                      {snapshot.games.map((game) => (
+                        <div key={game.id} className="rounded-2xl border border-white/8 bg-black/18 px-3.5 py-2.5">
+                          <div className="flex items-center justify-between gap-4">
+                            <p className="text-sm font-semibold text-[#f5f1e8]">
+                              {gameUnitLabel} {game.number}
+                            </p>
+                            <span className="text-sm font-semibold tracking-tight text-[#e8d9a6]">
+                              {formatCurrency(game.cost)}
+                            </span>
+                          </div>
+                          <div className="mt-2 space-y-1.5 border-t border-white/8 pt-2">
+                            {[
+                              ["Duration", formatDuration(game.durationSeconds)],
+                              ["Winner", game.winnerName],
+                              ["Payer", game.payerName ?? "Not assigned"],
+                            ].map(([label, value]) => (
+                              <div key={label} className="flex items-center justify-between gap-4 text-xs">
+                                <span className="font-medium tracking-[0.12em] text-[#8f9688] uppercase">{label}</span>
+                                <span className="font-semibold text-[#f5f1e8]">{value}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </>
+          ) : (
+            <div className="space-y-4">
+              <label className="block space-y-2">
+                <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">Notes</span>
+                <textarea
+                  value={editNotes}
+                  onChange={(event) => setEditNotes(event.target.value)}
+                  placeholder="Customer name, remarks, agreements..."
+                  className="min-h-24 w-full resize-y rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm leading-6 text-[#f5f1e8] outline-none transition-colors placeholder:text-[#6d736a] focus:border-[#d4af37]/60"
+                />
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-2">
+                  <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">Overall Discount</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editDiscount}
+                    onChange={(event) => {
+                      setEditDiscount(event.target.value);
+                      setEditError("");
+                    }}
+                    placeholder="0"
+                    className="h-12 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 text-sm text-[#f5f1e8] outline-none transition-colors placeholder:text-[#6d736a] focus:border-[#d4af37]/60"
+                  />
+                </label>
+                <div className="space-y-2">
+                  <span className="text-xs font-medium tracking-[0.18em] text-[#8f9688] uppercase">Overall Payment Status</span>
+                  <div className="grid h-12 grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/[0.04] p-1">
+                    {paymentStatusOptions.map((status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        onClick={() => setEditPaymentStatus(status)}
+                        className={`rounded-[0.85rem] text-sm font-semibold transition-all duration-200 ${
+                          editPaymentStatus === status ? "bg-[#d4af37] text-[#10110d]" : "text-[#e8d9a6]"
+                        }`}
+                      >
+                        {status}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-2.5 sm:gap-3">
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Subtotal</span>
+                  <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(subtotal)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-white/8 bg-white/[0.04] px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Discount</span>
+                  <span className="text-lg font-semibold tracking-tight text-[#e8d9a6] sm:text-2xl">{formatCurrency(editDiscountPreview)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4 rounded-[1.25rem] border border-[#d4af37]/30 bg-[#d4af37]/8 px-4 py-3">
+                  <span className="text-[10px] font-medium tracking-[0.16em] text-[#8f9688] uppercase sm:text-xs sm:tracking-[0.18em]">Payable Total</span>
+                  <span className="text-2xl font-semibold tracking-tight text-[#f5f1e8] sm:text-4xl">{formatCurrency(editPayableTotal)}</span>
+                </div>
+              </div>
+
+              {editError ? <p className="text-sm font-medium text-[#ffb4ae]">{editError}</p> : null}
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="inline-flex h-12 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-4 text-sm font-semibold text-[#f5f1e8] transition-all duration-200 active:scale-[0.985]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEdit}
+                  className="inline-flex h-12 items-center justify-center rounded-full bg-[#d4af37] px-4 text-sm font-semibold text-[#10110d] transition-all duration-200 active:scale-[0.985]"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {showDeleteConfirm ? (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/76 px-5 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-[1.5rem] border border-white/10 bg-[#08110d] p-5 shadow-[0_20px_60px_rgba(0,0,0,0.45)]">
+              <p className="text-xs font-medium tracking-[0.22em] text-[#d4af37] uppercase">Delete Log</p>
+              <h3 className="mt-3 text-xl font-semibold tracking-tight text-[#f5f1e8]">
+                Remove this completed session?
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-[#aeb4a5]">
+                This deletes the saved log and updates dashboard revenue immediately.
+              </p>
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(false)}
+                  className="inline-flex h-11 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] px-4 text-sm font-semibold text-[#f5f1e8] transition-all duration-200 active:scale-[0.985]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDelete(entry.sessionId)}
+                  className="inline-flex h-11 items-center justify-center rounded-full bg-[#d84b43] px-4 text-sm font-semibold text-white transition-all duration-200 active:scale-[0.985]"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
